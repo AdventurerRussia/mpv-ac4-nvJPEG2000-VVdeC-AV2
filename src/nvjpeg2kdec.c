@@ -72,8 +72,8 @@ typedef struct NVJPEG2KStreamSignature {
     uint16_t rsiz;
     uint8_t  precision;
     uint8_t  sgn;
-    uint8_t  sub_x;
-    uint8_t  sub_y;
+    uint8_t  sub_x[MAX_COMPONENTS];
+    uint8_t  sub_y[MAX_COMPONENTS];
     uint8_t  bad_off;
     uint8_t  has_nlt3;
     uint8_t  valid;
@@ -207,8 +207,8 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
            a->rsiz == b->rsiz &&
            a->precision == b->precision &&
            a->sgn == b->sgn &&
-           a->sub_x == b->sub_x &&
-           a->sub_y == b->sub_y &&
+           !memcmp(a->sub_x, b->sub_x, sizeof(a->sub_x)) &&
+           !memcmp(a->sub_y, b->sub_y, sizeof(a->sub_y)) &&
            a->bad_off == b->bad_off &&
            a->has_nlt3 == b->has_nlt3;
 }
@@ -639,8 +639,8 @@ static void nvapi_apply_pstate(AVCodecContext *avctx, NVJPEG2KContext *ctx, int 
     char exe8[512];
 
     if (mode < 0) {
-        av_log(avctx, AV_LOG_WARNING,
-               "nvjpeg2k: " NVAPI_PREFIX_WARN "NVIDIA Power Mode: Skipped (disabled via nvapi_pstate=-1)\n");
+        av_log(avctx, AV_LOG_INFO,
+               "nvjpeg2k: Power profile: controlled by mpv\n");
         return;
     }
 
@@ -939,10 +939,15 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
                 sig->ncomp = (cs[i + 36] << 8) | cs[i + 37];
                 if (sig->ncomp > 0 && len >= 38 + 3) {
                     uint8_t ssiz = cs[i + 38];
+                    int component_count = sig->ncomp < MAX_COMPONENTS ? (int)sig->ncomp : MAX_COMPONENTS;
                     sig->precision = (ssiz & 0x7F) + 1;
                     sig->sgn = (ssiz >> 7) & 1;
-                    sig->sub_x = cs[i + 39];
-                    sig->sub_y = cs[i + 40];
+                    if (len >= 38 + 3 * component_count) {
+                        for (int c = 0; c < component_count; c++) {
+                            sig->sub_x[c] = cs[i + 39 + 3 * c];
+                            sig->sub_y[c] = cs[i + 40 + 3 * c];
+                        }
+                    }
                 }
                 sig->bad_off = (uint8_t)*bad_off;
             }
@@ -1110,11 +1115,11 @@ static enum AVPixelFormat select_pixel_format(uint32_t ncomp,
     h1 = comp[1].component_height;
 
     if (ncomp == 2) {
-        if (w1 != w0 || h1 != h0)
-            return AV_PIX_FMT_NONE;
-        plane_map[0] = 0;
-        plane_map[1] = 1;
-        return prec <= 8 ? AV_PIX_FMT_YA8 : AV_PIX_FMT_YA16LE;
+        /* YA8/YA16LE are packed Y,A formats.  The CUDA image API supplies
+         * one pointer per component, while pack_plane() handles planar
+         * destinations.  Keep gray+alpha on the native software fallback
+         * until an interleaved CUDA packing path exists. */
+        return AV_PIX_FMT_NONE;
     }
 
     w2 = comp[2].component_width;
@@ -1918,8 +1923,8 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
 
     for (uint32_t c = 0; c < ncomp; c++) {
         if (use_hw) {
-            pixel_data[c] = frame->data[c];
-            pitch_arr[c] = frame->linesize[c];
+            pixel_data[c] = frame->data[plane_map[c]];
+            pitch_arr[c] = frame->linesize[plane_map[c]];
         } else {
             pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
             pitch_arr[c] = ctx->dev_pitch[c];
@@ -2179,7 +2184,6 @@ static const enum AVPixelFormat nvjpeg2k_pix_fmts[] = {
     AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P10LE, AV_PIX_FMT_YUV444P12LE, AV_PIX_FMT_YUV444P16LE,
     AV_PIX_FMT_YUVA444P, AV_PIX_FMT_YUVA444P10LE, AV_PIX_FMT_YUVA444P12LE, AV_PIX_FMT_YUVA444P16LE,
     AV_PIX_FMT_GRAY8, AV_PIX_FMT_GRAY10LE, AV_PIX_FMT_GRAY12LE, AV_PIX_FMT_GRAY16LE,
-    AV_PIX_FMT_YA8, AV_PIX_FMT_YA16LE,
     AV_PIX_FMT_NONE
 };
 
