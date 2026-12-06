@@ -152,6 +152,10 @@ typedef void *CUcontext;
 typedef void *CUstream;
 #endif
 
+#ifndef CU_STREAM_NON_BLOCKING
+#define CU_STREAM_NON_BLOCKING 0x1
+#endif
+
 typedef CUresult (*PFN_cuInit)(unsigned int Flags);
 typedef CUresult (*PFN_cuDeviceGet)(CUdevice *device, int ordinal);
 typedef CUresult (*PFN_cuDevicePrimaryCtxRetain)(CUcontext *pctx, CUdevice dev);
@@ -168,6 +172,9 @@ typedef CUresult (*PFN_cuMemFreeHost)(void *p);
 typedef CUresult (*PFN_cuMemcpyDtoHAsync_v2)(void *dstHost, CUdeviceptr srcDevice,
                                             size_t ByteCount, CUstream hStream);
 typedef CUresult (*PFN_cuCtxSynchronize)(void);
+typedef CUresult (*PFN_cuStreamCreate)(CUstream *phStream, unsigned int Flags);
+typedef CUresult (*PFN_cuStreamDestroy_v2)(CUstream hStream);
+typedef CUresult (*PFN_cuStreamSynchronize)(CUstream hStream);
 
 typedef struct NVJPEG2KFunctions {
     PFN_nvjpeg2kCreateSimple                   CreateSimple;
@@ -196,6 +203,9 @@ typedef struct NVJPEG2KFunctions {
     PFN_cuMemFreeHost                          MemFreeHost;
     PFN_cuMemcpyDtoHAsync_v2                   MemcpyDtoHAsync;
     PFN_cuCtxSynchronize                       CtxSynchronize;
+    PFN_cuStreamCreate                         StreamCreateCU;
+    PFN_cuStreamDestroy_v2                     StreamDestroyCU;
+    PFN_cuStreamSynchronize                    StreamSynchronize;
 } NVJPEG2KFunctions;
 
 #endif /* AVCODEC_NVJPEG2K_LOADER_H */
