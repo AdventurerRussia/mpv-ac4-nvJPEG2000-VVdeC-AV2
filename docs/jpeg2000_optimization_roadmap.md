@@ -23,7 +23,10 @@ Target file: `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c` (and `nvjpeg2k_loade
 
 - добавлен native backend `src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`;
 - shared D3D11 textures регистрируются через `cuGraphicsD3D11RegisterResource` и мапятся в CUDA arrays без CPU/DtoH-копирования;
+- перед каждой CUDA-копией ресурс мапится, после копии размэпивается, а ошибки частичной инициализации очищают `CUgraphicsResource` ровно один раз;
+- explicit `--cuda-decode-device` проверяется против D3D11 display GPU и больше не игнорируется молча;
 - добавлен `tests/test_t25_cuda_d3d11_interop.ps1` в общий `agent/run_all_tests.ps1`;
+- добавлен `tests/test_t27_mpvs_patch_chain.ps1`, который применяет весь mpv patch chain к чистому дереву и проверяет отсутствие захваченного stderr;
 - NVIDIA RTX 4070 SUPER: T25 подтвердил выбор `jpeg2000_nvjpeg`, формат `cuda[gbrp12]`, успешное 10-секундное воспроизведение и отсутствие `transfer counters`, `DtoH calls` и `CPU pack calls`;
 - release-профиль теперь единый для Windows: `--gpu-api=d3d11 --hwdec=nvdec,d3d11va`; на NVIDIA первым выбирается CUDA/NVDEC, на AMD или при отказе CUDA — D3D11VA;
 - T26 дополнительно проверяет автоматический список и отдельный D3D11VA H.264 playback.

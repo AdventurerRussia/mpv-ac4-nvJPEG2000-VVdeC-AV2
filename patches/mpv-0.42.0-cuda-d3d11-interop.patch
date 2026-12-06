@@ -1,18 +1,7 @@
-warning: in the working copy of 'meson.build', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'video/out/hwdec/hwdec_cuda.c', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'video/out/hwdec/hwdec_cuda.h', LF will be replaced by CRLF the next time Git touches it
 diff --git a/meson.build b/meson.build
 index 2567e06..b9b5f22 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -176,6 +176,7 @@ sources = files(
-     'player/loadfile.c',
-     'player/main.c',
-     'player/misc.c',
-+    'player/nvapi_pstate.c',
-     'player/osd.c',
-     'player/playloop.c',
-     'player/screenshot.c',
 @@ -1409,8 +1410,9 @@ if features['cuda-hwaccel']
  endif
  
@@ -70,13 +59,12 @@ index d63f0ce..10fdbda 100644
 +
  int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func);
 
-warning: in the working copy of 'video/out/hwdec/hwdec_cuda_d3d11.c', LF will be replaced by CRLF the next time Git touches it
 diff --git a/video/out/hwdec/hwdec_cuda_d3d11.c b/video/out/hwdec/hwdec_cuda_d3d11.c
 new file mode 100644
-index 0000000..b0296ef
+index 0000000..c4b27fe
 --- /dev/null
 +++ b/video/out/hwdec/hwdec_cuda_d3d11.c
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,229 @@
 +/*
 + * Copyright (c) 2026
 + *
@@ -90,6 +78,8 @@ index 0000000..b0296ef
 +
 +#include "config.h"
 +#include "hwdec_cuda.h"
++#include "options/m_config.h"
++#include "options/options.h"
 +
 +#include <d3d11.h>
 +
@@ -102,6 +92,7 @@ index 0000000..b0296ef
 +
 +struct ext_d3d11 {
 +    CUgraphicsResource cu_res;
++    bool mapped;
 +};
 +
 +static bool cuda_ext_d3d11_init(struct ra_hwdec_mapper *mapper,
@@ -124,7 +115,7 @@ index 0000000..b0296ef
 +    if (dxgi_format == DXGI_FORMAT_UNKNOWN)
 +        goto error_device;
 +
-+    // CUDA graphics interop requires a D3D11 resource that can be shared.
++    // CUDA graphics interop requires a shareable D3D11 resource.
 +    // The resource remains GPU-resident; CUDA writes the mapped array and
 +    // gpu-next samples the same texture through the D3D11 RA.
 +    D3D11_TEXTURE2D_DESC desc = {
@@ -161,30 +152,61 @@ index 0000000..b0296ef
 +    if (ret < 0)
 +        goto error_device;
 +
-+    ret = CHECK_CU(cu->cuGraphicsMapResources(1, &ed3d->cu_res, 0));
-+    if (ret < 0)
-+        goto error;
-+
-+    ret = CHECK_CU(cu->cuGraphicsSubResourceGetMappedArray(
-+        &p->cu_array[n], ed3d->cu_res, 0, 0));
-+    if (ret < 0)
-+        goto error_mapped;
-+
-+    ret = CHECK_CU(cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0));
-+    if (ret < 0)
-+        goto error;
-+
 +    ID3D11Device_Release(device);
 +    return true;
 +
-+error_mapped:
-+    cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0);
-+error:
-+    if (ed3d->cu_res)
++    if (ed3d->mapped) {
++        cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0);
++        ed3d->mapped = false;
++    }
++    if (ed3d->cu_res) {
 +        cu->cuGraphicsUnregisterResource(ed3d->cu_res);
++        ed3d->cu_res = 0;
++    }
 +error_device:
 +    ID3D11Device_Release(device);
 +    return false;
++}
++
++static bool cuda_ext_d3d11_wait(const struct ra_hwdec_mapper *mapper, int n)
++{
++    struct cuda_hw_priv *p_owner = mapper->owner->priv;
++    struct cuda_mapper_priv *p = mapper->priv;
++    CudaFunctions *cu = p_owner->cu;
++    struct ext_d3d11 *ed3d = p->ext[n];
++
++    if (!ed3d || !ed3d->cu_res || ed3d->mapped)
++        return false;
++
++    int ret = CHECK_CU(cu->cuGraphicsMapResources(1, &ed3d->cu_res, 0));
++    if (ret < 0)
++        return false;
++    ed3d->mapped = true;
++
++    ret = CHECK_CU(cu->cuGraphicsSubResourceGetMappedArray(
++        &p->cu_array[n], ed3d->cu_res, 0, 0));
++    if (ret < 0) {
++        cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0);
++        ed3d->mapped = false;
++        return false;
++    }
++
++    return true;
++}
++
++static bool cuda_ext_d3d11_signal(const struct ra_hwdec_mapper *mapper, int n)
++{
++    struct cuda_hw_priv *p_owner = mapper->owner->priv;
++    struct cuda_mapper_priv *p = mapper->priv;
++    CudaFunctions *cu = p_owner->cu;
++    struct ext_d3d11 *ed3d = p->ext[n];
++
++    if (!ed3d || !ed3d->cu_res || !ed3d->mapped)
++        return false;
++
++    int ret = CHECK_CU(cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0));
++    ed3d->mapped = false;
++    return ret >= 0;
 +}
 +
 +static void cuda_ext_d3d11_uninit(const struct ra_hwdec_mapper *mapper, int n)
@@ -195,6 +217,10 @@ index 0000000..b0296ef
 +    struct ext_d3d11 *ed3d = p->ext[n];
 +
 +    if (ed3d && ed3d->cu_res) {
++        if (ed3d->mapped) {
++            CHECK_CU(cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0));
++            ed3d->mapped = false;
++        }
 +        CHECK_CU(cu->cuGraphicsUnregisterResource(ed3d->cu_res));
 +        ed3d->cu_res = 0;
 +    }
@@ -232,6 +258,20 @@ index 0000000..b0296ef
 +    if (ret < 0 || device_count == 0)
 +        return false;
 +
++    struct cuda_opts *opts = mp_get_config_group(NULL, hw->global, &cuda_conf);
++    int decode_dev_idx = opts->cuda_device;
++    talloc_free(opts);
++    if (decode_dev_idx > -1) {
++        CUdevice requested_dev;
++        ret = check_cu(hw, cu->cuDeviceGet(&requested_dev, decode_dev_idx),
++                       "cuDeviceGet");
++        if (ret < 0 || requested_dev != display_dev) {
++            MP_ERR(hw, "CUDA D3D11 interop requires --cuda-decode-device=auto "
++                   "or the D3D11 display device (%d).\n", display_dev);
++            return false;
++        }
++    }
++
 +    ret = check_cu(hw, cu->cuCtxCreate(&p->display_ctx,
 +                                       CU_CTX_SCHED_BLOCKING_SYNC, display_dev),
 +                   "cuCtxCreate");
@@ -245,6 +285,8 @@ index 0000000..b0296ef
 +    p->do_full_sync = true;
 +    p->ext_init = cuda_ext_d3d11_init;
 +    p->ext_uninit = cuda_ext_d3d11_uninit;
++    p->ext_wait = cuda_ext_d3d11_wait;
++    p->ext_signal = cuda_ext_d3d11_signal;
 +    return true;
 +}
 +
@@ -252,5 +294,3 @@ index 0000000..b0296ef
 +    .check = cuda_d3d11_check,
 +    .init = cuda_d3d11_init,
 +};
-+
-

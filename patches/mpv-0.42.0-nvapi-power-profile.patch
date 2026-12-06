@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index 2567e06..8ef03bb 100644
+index 2567e06..9037399 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -176,6 +176,7 @@ sources = files(
@@ -45,10 +45,10 @@ index 1f8e7cb..4633afb 100644
  
  struct cuda_opts {
 diff --git a/player/video.c b/player/video.c
-index a4fb7e6..71a9996 100644
+index a4fb7e6..29cec4e 100644
 --- a/player/video.c
 +++ b/player/video.c
-@@ -20,6 +20,7 @@
+@@ -20,10 +20,12 @@
  #include <inttypes.h>
  #include <math.h>
  #include <assert.h>
@@ -56,7 +56,12 @@ index a4fb7e6..71a9996 100644
  
  #include "mpv_talloc.h"
  
-@@ -45,6 +46,7 @@
+ #include "common/msg.h"
++#include "common/playlist.h"
+ #include "options/options.h"
+ #include "options/m_config.h"
+ #include "options/m_option.h"
+@@ -45,6 +47,7 @@
  #include "core.h"
  #include "command.h"
  #include "screenshot.h"
@@ -64,7 +69,7 @@ index a4fb7e6..71a9996 100644
  
  enum {
      // update_video() - code also uses: <0 error, 0 eof, >0 progress
-@@ -179,6 +181,19 @@ int init_video_decoder(struct MPContext *mpctx, struct track *track)
+@@ -179,6 +182,22 @@ int init_video_decoder(struct MPContext *mpctx, struct track *track)
      if (!track->stream)
          goto err_out;
  
@@ -87,13 +92,13 @@ index a4fb7e6..71a9996 100644
      struct mp_filter *parent = mpctx->filter_root;
  
      // If possible, set this as parent so the decoder gets the hwdec and DR
-warning: in the working copy of 'player/nvapi_pstate.c', LF will be replaced by CRLF the next time Git touches it
+
 diff --git a/player/nvapi_pstate.c b/player/nvapi_pstate.c
 new file mode 100644
-index 0000000..f771d6b
+index 0000000..169f4c6
 --- /dev/null
 +++ b/player/nvapi_pstate.c
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,293 @@
 +#include "config.h"
 +
 +#if HAVE_WIN32
@@ -106,7 +111,6 @@ index 0000000..f771d6b
 +#include <wchar.h>
 +
 +#include "common/msg.h"
-+#include "common/playlist.h"
 +#include "player/nvapi_pstate.h"
 +
 +#define PSTATE_ID 0x1057EB71u
@@ -255,6 +259,7 @@ index 0000000..f771d6b
 +{
 +    wchar_t name[NVAPI_PATH_MAX];
 +    _snwprintf(name, NVAPI_PATH_MAX, L"mpv NVIDIA JPEG2000 - %ls", wcsrchr(exe, L'/') ? wcsrchr(exe, L'/') + 1 : exe);
++
 +    // Reuse any existing application registration first. NVAPI rejects a
 +    // duplicate registration even when it belongs to another profile.
 +    NVDRS_APPLICATION existing = {0};
@@ -264,13 +269,17 @@ index 0000000..f771d6b
 +        *profile = existing_profile;
 +        return 0;
 +    }
++
 +    NVDRS_PROFILE p = {0};
 +    p.version = sizeof(p) | (1u << 16);
 +    wcsncpy(p.profileName, name, 2047);
 +    p.gpuSupport = 7;
-+    if (n->find_profile(n->session, name, profile) != NVAPI_OK) {
-+        if (n->create_profile(n->session, &p, profile) != NVAPI_OK)
++    int find_status = n->find_profile(n->session, name, profile);
++    if (find_status != NVAPI_OK) {
++        int create_status = n->create_profile(n->session, &p, profile);
++        if (create_status != NVAPI_OK) {
 +            return -1;
++        }
 +    } else {
 +        // Only use an application entry when it points to our named profile.
 +        // This prevents changing an unrelated user-created profile for mpv.
@@ -383,13 +392,13 @@ index 0000000..f771d6b
 +}
 +
 +#endif
-warning: in the working copy of 'player/nvapi_pstate.h', LF will be replaced by CRLF the next time Git touches it
+
 diff --git a/player/nvapi_pstate.h b/player/nvapi_pstate.h
 new file mode 100644
-index 0000000..21bba84
+index 0000000..333c102
 --- /dev/null
 +++ b/player/nvapi_pstate.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,21 @@
 +#pragma once
 +
 +#include <stdbool.h>
@@ -411,4 +420,3 @@ index 0000000..21bba84
 +// guard prevents restart loops while allowing a later transition to a
 +// different power mode. Returns true only when CreateProcessW works.
 +bool mp_nvapi_restart_once(struct mp_log *log, int mode, const char *current_file);
-

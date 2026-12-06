@@ -1,6 +1,6 @@
 # MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
 
-[![Build](https://img.shields.io/badge/build-1.9.8-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
+[![Build](https://img.shields.io/badge/build-1.9.9-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
 [![mpv](https://img.shields.io/badge/mpv-0.42.0--dev-orange?style=flat-square)](https://github.com/mpv-player/mpv)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-9.0.2-red?style=flat-square)](https://github.com/FFmpeg/FFmpeg/tree/release/9.0)
 [![VVdeC](https://img.shields.io/badge/VVdeC-3.4.0--dev-blue?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
@@ -232,12 +232,14 @@ The `--enable-libdav2d` option must correspond to the installed build/configurat
 ```bash
 git clone --depth 1 https://github.com/mpv-player/mpv.git mpv
 cd mpv
-git apply ../patches/mpv-0.42.0-cuda-d3d11-interop.patch
 git apply ../patches/mpv-0.42.0-libvvdec-priority.patch
+git apply ../patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch
 git apply ../patches/mpv-0.42.0-nvapi-power-profile.patch
+git apply ../patches/mpv-0.42.0-cuda-d3d11-interop.patch
 cd ..
 ```
 
+All four mpv patches are ordinary unified diffs and apply in the order shown.
 The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features to be
 enabled by the build configuration. The portable release uses
 `--gpu-api=d3d11 --hwdec=nvdec,d3d11va`.
