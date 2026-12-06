@@ -18,6 +18,9 @@
   process.
 - Fixed automatic restart after drag-and-drop so mpv reopens the currently
   dropped file instead of the original command-line file.
+- Fixed AV2 frame timestamp normalization in `libdav2d`, removing missing-PTS
+  and non-monotonic DTS warnings for streams with reordered or incomplete
+  packet timestamps.
 - Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.
