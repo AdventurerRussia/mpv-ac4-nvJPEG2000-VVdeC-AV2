@@ -1,6 +1,6 @@
 # MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
 
-[![Build](https://img.shields.io/badge/build-1.9.1-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases)
+[![Build](https://img.shields.io/badge/build-1.9.3-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
 [![mpv](https://img.shields.io/badge/mpv-0.42.0--dev-orange?style=flat-square)](https://github.com/mpv-player/mpv)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-9.0.2-red?style=flat-square)](https://github.com/FFmpeg/FFmpeg/tree/release/9.0)
 [![VVdeC](https://img.shields.io/badge/VVdeC-3.4.0--dev-blue?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
@@ -126,13 +126,25 @@ MPV-AC4-nvJPEG2000-Windows-x64/
 
 The NVAPI power-management integration is an optional Windows/NVIDIA-specific feature:
 
-- `-nvapi_pstate 1` requests Prefer Maximum Performance (default).
+- `-nvapi_pstate 1` requests Prefer Maximum Performance (explicit opt-in).
 - `-nvapi_pstate 0` requests Adaptive/Normal mode.
 - `-nvapi_pstate -1` disables NVAPI power-mode control.
 - `-nvapi_restore 0` keeps a changed setting on decoder close (default).
 - `-nvapi_restore 1` attempts to restore the previous setting on close.
 
+The default is now `-nvapi_pstate -1`: the FFmpeg decoder does not modify the
+persistent NVIDIA driver profile implicitly. Player-level policy and restart
+handling must explicitly opt in to power-profile changes.
+
 NVAPI behavior depends on driver support and privileges. Status messages may report that a setting was written but not verified for the current executable/profile.
+
+The companion mpv integration is provided by `patches/mpv-0.42.0-nvapi-power-profile.patch`.
+It adds `--nvapi-power=off|auto|max` (default `off`). In `auto` mode, JPEG 2000
+selects Prefer Maximum Performance and other codecs select Adaptive. The player
+uses an executable-owned profile and a one-shot `MPV_NVAPI_RESTARTED` guard when
+the profile must be activated by restarting mpv. The player-owned policy is
+separate from the FFmpeg decoder option and should be tested on the current
+1.9.2 runtime bundle.
 
 ### VVdeC
 

@@ -1,0 +1,34 @@
+## v1.9.3 — NVAPI Power Policy and First-Launch Stability
+
+### Changes
+
+- Added the mpv-owned NVIDIA power-profile patch:
+  `--nvapi-power=off|auto|max`, default `off`.
+- In `auto` mode, JPEG 2000 selects Prefer Maximum Performance and other
+  codecs select Adaptive.
+- Added an executable-owned DRS profile and a one-shot
+  `MPV_NVAPI_RESTARTED` restart guard.
+- Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
+  standalone FFmpeg process does not implicitly modify the persistent NVIDIA
+  profile.
+- Added repeatable background and first-launch validation scripts.
+
+### Validation
+
+- Fresh random-folder J2K launch: exit code 0, final NVAPI profile `mode=1`.
+- Fresh random-folder H.264 transition: exit code 0, final profile `mode=0`.
+- Fresh real `gpu-next`/D3D11 launch: 10 seconds, display drops `0`, decoder
+  drops `0`, exit code 0.
+- T01–T08, T12 and T13 decoder tests passed.
+- T14 CUDA zero-copy smoke passed: 12 frames, GBRP12LE, 0 decode errors.
+
+### Component versions
+
+- **mpv**: `v0.42.0-dev-gd62a98e24-dirty`, built 2026-12-06
+- **FFmpeg**: `n9.0.2-4-g1313d74`, libavcodec `63.1.102`
+- **nvJPEG2000**: `0.12.0.58`
+- **GPU used for validation**: NVIDIA GeForce RTX 4070 SUPER
+- **NVIDIA driver**: `621.47`
+
+The zero-copy result is specific to the tested CUDA path and hardware; it is
+not a universal performance guarantee for every driver, monitor or stream.

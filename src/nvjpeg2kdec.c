@@ -2154,7 +2154,7 @@ static const AVOption options[] = {
     { "gpu", "NVIDIA GPU index", OFFSET(gpu_device), AV_OPT_TYPE_INT,
       { .i64 = 0 }, 0, 15, FLAGS },
     { "nvapi_pstate", "NVAPI power management mode (0=Adaptive, 1=MaxPerf, -1=Disabled)",
-      OFFSET(nvapi_pstate_mode), AV_OPT_TYPE_INT, { .i64 = 1 }, -1, 5, FLAGS },
+      OFFSET(nvapi_pstate_mode), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 5, FLAGS },
     { "nvapi_restore", "Restore the previous NVAPI power mode when the decoder closes (0=keep, 1=restore)",
       OFFSET(nvapi_restore), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 1, FLAGS },
     { NULL },

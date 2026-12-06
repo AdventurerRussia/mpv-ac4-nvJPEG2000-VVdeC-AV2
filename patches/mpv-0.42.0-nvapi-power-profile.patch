@@ -1,0 +1,353 @@
+diff --git a/meson.build b/meson.build
+index 2567e06..8ef03bb 100644
+--- a/meson.build
++++ b/meson.build
+@@ -176,6 +176,7 @@ sources = files(
+     'player/loadfile.c',
+     'player/main.c',
+     'player/misc.c',
++    'player/nvapi_pstate.c',
+     'player/osd.c',
+     'player/playloop.c',
+     'player/screenshot.c',
+diff --git a/options/options.c b/options/options.c
+index a432414..fcce66a 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -520,6 +520,9 @@ static const m_option_t mp_opts[] = {
+         {"cplayer", 0}, {"pseudo-gui", 1}),
+         .flags = M_OPT_PRE_PARSE | M_OPT_NOPROP},
+ 
++    {"nvapi-power", OPT_CHOICE(nvapi_power,
++        {"off", -1}, {"auto", 2}, {"max", 1})},
++
+     {"shuffle", OPT_BOOL(shuffle), .flags = M_OPT_PRE_PARSE},
+ 
+ // ------------------------- common options --------------------
+@@ -1167,6 +1170,7 @@ static const struct MPOpts mp_default_opts = {
+     },
+ 
+     .cuda_device = -1,
++    .nvapi_power = -1,
+ 
+     .watch_later_options = (char *[]){
+         "start",
+diff --git a/options/options.h b/options/options.h
+index 1f8e7cb..4633afb 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -437,6 +437,7 @@ typedef struct MPOpts {
+     struct egl_opts *egl_opts;
+ 
+     int cuda_device;
++    int nvapi_power;
+ } MPOpts;
+ 
+ struct cuda_opts {
+diff --git a/player/video.c b/player/video.c
+index a4fb7e6..71a9996 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -20,6 +20,7 @@
+ #include <inttypes.h>
+ #include <math.h>
+ #include <assert.h>
++#include <string.h>
+ 
+ #include "mpv_talloc.h"
+ 
+@@ -45,6 +46,7 @@
+ #include "core.h"
+ #include "command.h"
+ #include "screenshot.h"
++#include "nvapi_pstate.h"
+ 
+ enum {
+     // update_video() - code also uses: <0 error, 0 eof, >0 progress
+@@ -179,6 +181,19 @@ int init_video_decoder(struct MPContext *mpctx, struct track *track)
+     if (!track->stream)
+         goto err_out;
+ 
++    if (mpctx->opts->nvapi_power >= 0 && track->stream->codec) {
++        bool is_j2k = strcmp(track->stream->codec->codec, "jpeg2000") == 0;
++        int target = mpctx->opts->nvapi_power == 2
++            ? (is_j2k ? MP_NVAPI_POWER_MAX_PERFORMANCE : MP_NVAPI_POWER_ADAPTIVE)
++            : mpctx->opts->nvapi_power;
++        bool changed = mp_nvapi_set_power_mode(mpctx->log, target);
++        if (changed && target == MP_NVAPI_POWER_MAX_PERFORMANCE &&
++            mpctx->files_played == 0 && mp_nvapi_restart_once(mpctx->log)) {
++            mpctx->stop_play = PT_QUIT;
++            return 0;
++        }
++    }
++
+     struct mp_filter *parent = mpctx->filter_root;
+ 
+     // If possible, set this as parent so the decoder gets the hwdec and DR
+warning: in the working copy of 'player/nvapi_pstate.c', LF will be replaced by CRLF the next time Git touches it
+diff --git a/player/nvapi_pstate.c b/player/nvapi_pstate.c
+new file mode 100644
+index 0000000..f771d6b
+--- /dev/null
++++ b/player/nvapi_pstate.c
+@@ -0,0 +1,230 @@
++#include "config.h"
++
++#if HAVE_WIN32
++
++#include <windows.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <wchar.h>
++
++#include "common/msg.h"
++#include "player/nvapi_pstate.h"
++
++#define PSTATE_ID 0x1057EB71u
++#define NVAPI_OK 0
++#define NVAPI_PATH_MAX 2048
++
++typedef void *(*NvAPI_QueryInterface_t)(uint32_t);
++typedef int (*NvAPI_Initialize_t)(void);
++typedef int (*NvAPI_DRS_CreateSession_t)(void **);
++typedef int (*NvAPI_DRS_DestroySession_t)(void *);
++typedef int (*NvAPI_DRS_LoadSettings_t)(void *);
++typedef int (*NvAPI_DRS_SaveSettings_t)(void *);
++typedef int (*NvAPI_DRS_FindProfileByName_t)(void *, const wchar_t *, void **);
++typedef int (*NvAPI_DRS_CreateProfile_t)(void *, void *, void **);
++typedef int (*NvAPI_DRS_FindApplicationByName_t)(void *, const wchar_t *, void **, void *);
++typedef int (*NvAPI_DRS_CreateApplication_t)(void *, void *, void *);
++typedef int (*NvAPI_DRS_GetSetting_t)(void *, void *, uint32_t, void *);
++typedef int (*NvAPI_DRS_SetSetting_t)(void *, void *, void *);
++
++#pragma pack(push, 8)
++typedef struct {
++    uint32_t valueLength;
++    uint8_t valueData[4096];
++} NVDRS_BINARY_SETTING;
++
++typedef struct {
++    uint32_t version;
++    wchar_t settingName[2048];
++    uint32_t settingId, settingType, settingLocation;
++    uint32_t isCurrentPredefined, isPredefinedValid;
++    union { uint32_t u32; NVDRS_BINARY_SETTING bin; wchar_t wsz[2048]; float f32; } predefined;
++    union { uint32_t u32; NVDRS_BINARY_SETTING bin; wchar_t wsz[2048]; float f32; } current;
++} NVDRS_SETTING;
++
++typedef struct {
++    uint32_t version;
++    wchar_t profileName[2048];
++    uint32_t gpuSupport, isPredefined, numOfApps, numOfSettings;
++} NVDRS_PROFILE;
++
++typedef struct {
++    uint32_t version, isPredefined;
++    wchar_t appName[2048], userFriendlyName[2048], launcher[2048], fileInFolder[2048];
++    uint32_t flags;
++    wchar_t commandLine[2048];
++} NVDRS_APPLICATION;
++#pragma pack(pop)
++
++typedef struct {
++    HMODULE dll;
++    void *session;
++    NvAPI_DRS_DestroySession_t destroy;
++    NvAPI_DRS_SaveSettings_t save;
++    NvAPI_DRS_FindProfileByName_t find_profile;
++    NvAPI_DRS_CreateProfile_t create_profile;
++    NvAPI_DRS_FindApplicationByName_t find_app;
++    NvAPI_DRS_CreateApplication_t create_app;
++    NvAPI_DRS_GetSetting_t get_setting;
++    NvAPI_DRS_SetSetting_t set_setting;
++} NvApiDrs;
++
++static void nvapi_close(NvApiDrs *n)
++{
++    if (n->destroy && n->session)
++        n->destroy(n->session);
++    if (n->dll)
++        FreeLibrary(n->dll);
++    *n = (NvApiDrs){0};
++}
++
++static void *nvapi_sym(NvAPI_QueryInterface_t qi, uint32_t id)
++{
++    return qi ? qi(id) : NULL;
++}
++
++static int nvapi_open(struct mp_log *log, NvApiDrs *n)
++{
++    NvAPI_QueryInterface_t qi;
++    NvAPI_Initialize_t initialize;
++    NvAPI_DRS_CreateSession_t create;
++    if (!(n->dll = LoadLibraryExW(L"nvapi64.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32))) {
++        mp_verbose(log, "NVAPI power profile unavailable (nvapi64.dll not found)\n");
++        return -1;
++    }
++    qi = (NvAPI_QueryInterface_t)GetProcAddress(n->dll, "nvapi_QueryInterface");
++    initialize = (NvAPI_Initialize_t)nvapi_sym(qi, 0x0150E828);
++    create = (NvAPI_DRS_CreateSession_t)nvapi_sym(qi, 0x0694D52E);
++    n->destroy = (NvAPI_DRS_DestroySession_t)nvapi_sym(qi, 0xDAD9CFF8);
++    if (!initialize || !create || !n->destroy || initialize() != NVAPI_OK ||
++        create(&n->session) != NVAPI_OK)
++        goto fail;
++    if (((NvAPI_DRS_LoadSettings_t)nvapi_sym(qi, 0x375DBD6B))(n->session) != NVAPI_OK)
++        goto fail;
++    n->save = (NvAPI_DRS_SaveSettings_t)nvapi_sym(qi, 0xFCBC7E14);
++    n->find_profile = (NvAPI_DRS_FindProfileByName_t)nvapi_sym(qi, 0x7E4A9A0B);
++    n->create_profile = (NvAPI_DRS_CreateProfile_t)nvapi_sym(qi, 0xCC176068);
++    n->find_app = (NvAPI_DRS_FindApplicationByName_t)nvapi_sym(qi, 0xEEE566B2);
++    n->create_app = (NvAPI_DRS_CreateApplication_t)nvapi_sym(qi, 0x4347A9DE);
++    n->get_setting = (NvAPI_DRS_GetSetting_t)nvapi_sym(qi, 0x73BF8338);
++    n->set_setting = (NvAPI_DRS_SetSetting_t)nvapi_sym(qi, 0x577DD202);
++    if (!n->save || !n->find_profile || !n->create_profile || !n->find_app ||
++        !n->create_app || !n->get_setting || !n->set_setting)
++        goto fail;
++    return 0;
++fail:
++    mp_warn(log, "NVAPI power profile functions unavailable\n");
++    nvapi_close(n);
++    return -1;
++}
++
++static void normalize_path(wchar_t *path)
++{
++    for (int i = 0; path[i]; i++) {
++        if (path[i] == L'\\') path[i] = L'/';
++        if (path[i] >= L'A' && path[i] <= L'Z') path[i] += L'a' - L'A';
++    }
++}
++
++static int nvapi_profile(NvApiDrs *n, const wchar_t *exe, void **profile)
++{
++    wchar_t name[NVAPI_PATH_MAX];
++    _snwprintf(name, NVAPI_PATH_MAX, L"mpv NVIDIA JPEG2000 - %ls", wcsrchr(exe, L'/') ? wcsrchr(exe, L'/') + 1 : exe);
++    NVDRS_PROFILE p = {0};
++    p.version = sizeof(p) | (1u << 16);
++    wcsncpy(p.profileName, name, 2047);
++    p.gpuSupport = 7;
++    if (n->find_profile(n->session, name, profile) != NVAPI_OK) {
++        if (n->create_profile(n->session, &p, profile) != NVAPI_OK)
++            return -1;
++    } else {
++        // Only use an application entry when it points to our named profile.
++        // This prevents changing an unrelated user-created profile for mpv.
++        NVDRS_APPLICATION existing = {0};
++        void *existing_profile = NULL;
++        existing.version = sizeof(existing) | (4u << 16);
++        if (n->find_app(n->session, exe, &existing_profile, &existing) == NVAPI_OK &&
++            existing_profile == *profile)
++            return 0;
++    }
++    NVDRS_APPLICATION app = {0};
++    app.version = sizeof(app) | (4u << 16);
++    wcsncpy(app.appName, exe, 2047);
++    wcsncpy(app.userFriendlyName, exe, 2047);
++    return n->create_app(n->session, *profile, &app) == NVAPI_OK ? 0 : -1;
++}
++
++bool mp_nvapi_set_power_mode(struct mp_log *log, int mode)
++{
++    if (mode < 0)
++        return false;
++    wchar_t exe[NVAPI_PATH_MAX];
++    if (!GetModuleFileNameW(NULL, exe, NVAPI_PATH_MAX))
++        return false;
++    normalize_path(exe);
++    NvApiDrs n = {0};
++    void *profile = NULL;
++    if (nvapi_open(log, &n) < 0 || nvapi_profile(&n, exe, &profile) < 0) {
++        nvapi_close(&n);
++        return false;
++    }
++    NVDRS_SETTING s = {0};
++    s.version = sizeof(s) | (1u << 16);
++    int st = n.get_setting(n.session, profile, PSTATE_ID, &s);
++    if (st == NVAPI_OK && s.current.u32 == (uint32_t)mode) {
++        nvapi_close(&n);
++        return false;
++    }
++    memset(&s, 0, sizeof(s));
++    s.version = sizeof(s) | (1u << 16);
++    s.settingId = PSTATE_ID;
++    s.current.u32 = (uint32_t)mode;
++    if (n.set_setting(n.session, profile, &s) != NVAPI_OK || n.save(n.session) != NVAPI_OK) {
++        mp_warn(log, "NVAPI power profile SaveSettings failed\n");
++        nvapi_close(&n);
++        return false;
++    }
++    mp_info(log, "NVAPI power profile set to mode %d for this executable\n", mode);
++    nvapi_close(&n);
++    return true;
++}
++
++bool mp_nvapi_restart_once(struct mp_log *log)
++{
++    wchar_t guard[2];
++    if (GetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", guard, 2))
++        return false;
++    wchar_t command[32768];
++    wcsncpy(command, GetCommandLineW(), 32767);
++    command[32767] = 0;
++    SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", L"1");
++    STARTUPINFOW si = { .cb = sizeof(si) };
++    PROCESS_INFORMATION pi = {0};
++    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
++        SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", NULL);
++        mp_warn(log, "NVAPI restart request failed (error %lu)\n", GetLastError());
++        return false;
++    }
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++    mp_info(log, "NVAPI power profile changed; restarting once to activate it\n");
++    return true;
++}
++
++#else
++
++#include "player/nvapi_pstate.h"
++bool mp_nvapi_set_power_mode(struct mp_log *log, int mode)
++{
++    (void)log; (void)mode;
++    return false;
++}
++
++bool mp_nvapi_restart_once(struct mp_log *log)
++{
++    (void)log;
++    return false;
++}
++
++#endif
+warning: in the working copy of 'player/nvapi_pstate.h', LF will be replaced by CRLF the next time Git touches it
+diff --git a/player/nvapi_pstate.h b/player/nvapi_pstate.h
+new file mode 100644
+index 0000000..21bba84
+--- /dev/null
++++ b/player/nvapi_pstate.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <stdbool.h>
++
++struct mp_log;
++
++enum mp_nvapi_power_mode {
++    MP_NVAPI_POWER_OFF = -1,
++    MP_NVAPI_POWER_ADAPTIVE = 0,
++    MP_NVAPI_POWER_MAX_PERFORMANCE = 1,
++};
++
++// Applies the mpv-owned NVIDIA profile for the current executable. This is a
++// no-op when mode is MP_NVAPI_POWER_OFF. Returns true only after SaveSettings
++// succeeds; callers may use that to decide whether a restart is needed.
++bool mp_nvapi_set_power_mode(struct mp_log *log, int mode);
++
++// Start one replacement process with the same command line. The environment
++// guard prevents a restart loop. Returns true only when CreateProcessW works.
++bool mp_nvapi_restart_once(struct mp_log *log);
+
+
+
