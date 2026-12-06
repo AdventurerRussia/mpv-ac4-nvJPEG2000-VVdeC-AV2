@@ -47,7 +47,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 
 ---
 
-## 4. Development & Audit Rules (T01–T22)
+## 4. Development & Audit Rules (T01–T23)
 When working on decoder tasks and audit items:
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
@@ -93,8 +93,8 @@ When working on decoder tasks and audit items:
 ---
 
 ## 7. Project Structure & Directory Layout
-- `src/` — Source code for decoders and loaders (`nvjpeg2kdec.c`, `nvjpeg2k_loader.h`, `ac4dec.c`, `ac4_parser.c`, `libvvdec.c`).
-- `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`–`test_t22_stream_parse_mode.c`; `test_t07_sticky.c` includes SIZ subsampling parser tests `7-16`/`7-17`; `test_t12_pixfmt.c` includes e2e `jpeg2000_nvjpeg` `YA8` SW fallback test `12-15` against `avcodec-63.dll`; `test_t16_mem_cleanup.c` verifies GPU/pinned buffer release on `use_hw` and sticky fallback; `test_t17_cuda_stream.c` verifies non-blocking `CUstream` lifecycle and fallback; `test_t18_hw_pool_size.c` verifies `initial_pool_size` calculation with `extra_hw_frames` and `hw_pool_size`; `test_t19_sw_fallback_threads.c` verifies `FF_THREAD_SLICE` multi-threaded SW fallback sync decode; `test_t20_get_format_cache.c` verifies `ff_get_format()` negotiation caching and invalidation; `test_t21_hw_formats.c` verifies exact-precision CUDA zero-copy format selection; `test_t22_stream_parse_mode.c` verifies JP2 vs raw J2K `StreamParse` `save_metadata` dispatch).
+- `src/` — Source code for decoders and loaders (`nvjpeg2kdec.c`, `nvjpeg2k_loader.h`, `nvjpeg2k_pack.h`, `ac4dec.c`, `ac4_parser.c`, `libvvdec.c`).
+- `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`–`test_t23_simd_pack.c`; `test_t07_sticky.c` includes SIZ subsampling parser tests `7-16`/`7-17`; `test_t12_pixfmt.c` includes e2e `jpeg2000_nvjpeg` `YA8` SW fallback test `12-15` against `avcodec-63.dll`; `test_t16_mem_cleanup.c` verifies GPU/pinned buffer release on `use_hw` and sticky fallback; `test_t17_cuda_stream.c` verifies non-blocking `CUstream` lifecycle and fallback; `test_t18_hw_pool_size.c` verifies `initial_pool_size` calculation with `extra_hw_frames` and `hw_pool_size`; `test_t19_sw_fallback_threads.c` verifies `FF_THREAD_SLICE` multi-threaded SW fallback sync decode; `test_t20_get_format_cache.c` verifies `ff_get_format()` negotiation caching and invalidation; `test_t21_hw_formats.c` verifies exact-precision CUDA zero-copy format selection; `test_t22_stream_parse_mode.c` verifies JP2 vs raw J2K `StreamParse` `save_metadata` dispatch; `test_t23_simd_pack.c` verifies scalar/SSE2/AVX2 plane and `XYZ12LE` packing against an independent scalar reference).
   - `tests/test_t14_zero_copy.ps1` — hardware integration test for the deployed FFmpeg CUDA path; confirms the supplied CUDA context, CUDA hardware frames, `GBRP12LE`, and byte-exact plane parity against system-memory output.
   - `tests/test_t15_differential.ps1` — differential and edge-case test suite comparing `jpeg2000_nvjpeg` against native `jpeg2000` (synthetic lossless parity via `opj_compress`, sample PSNR with `setparams`, and truncated/corrupt bitstream resilience).
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
@@ -110,7 +110,8 @@ When working on decoder tasks and audit items:
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T22, plus T14/T15) with automated compilation.
+  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T23, plus T14/T15) with automated compilation.
+  - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
   - `agent/update_nvjpeg_patch.ps1` — Synchronizes `src/` and updates the standalone patch file.
@@ -120,7 +121,7 @@ When working on decoder tasks and audit items:
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
 - `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
-- `release_assets_1.9.5/` — current local staging directory for the Windows x64 release archive.
+- `release_assets_1.9.6/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
 - `docs/` — Release notes (`docs/releases/`), audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).

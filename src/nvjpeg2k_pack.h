@@ -1,0 +1,328 @@
+/*
+ * Internal sample packing helpers for the nvJPEG2000 decoder.
+ *
+ * The decoder receives one tightly packed component per CUDA buffer.  The
+ * helpers below convert that representation to an FFmpeg plane, preserving
+ * the existing masking and container-alignment rules while using runtime
+ * CPU dispatch for the common system-memory fallback path.
+ */
+
+#ifndef AVCODEC_NVJPEG2K_PACK_H
+#define AVCODEC_NVJPEG2K_PACK_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "libavutil/cpu.h"
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <emmintrin.h>
+#include <immintrin.h>
+#define NVJPEG2K_PACK_X86_SIMD 1
+#if defined(__GNUC__) || defined(__clang__)
+#define NVJPEG2K_PACK_TARGET_SSE2 __attribute__((target("sse2")))
+#define NVJPEG2K_PACK_TARGET_AVX2 __attribute__((target("avx2")))
+#else
+#define NVJPEG2K_PACK_TARGET_SSE2
+#define NVJPEG2K_PACK_TARGET_AVX2
+#endif
+#endif
+
+static inline uint32_t nvjpeg2k_pack_mask(int prec)
+{
+    return prec >= 16 ? 0xFFFFu : ((1u << prec) - 1u);
+}
+
+static inline uint16_t nvjpeg2k_pack_shift_sample(uint16_t value,
+                                                  uint32_t mask, int shift)
+{
+    uint32_t v = value & mask;
+
+    if (shift > 0)
+        v <<= shift;
+    else if (shift < 0)
+        v >>= -shift;
+    return (uint16_t)v;
+}
+
+#if defined(NVJPEG2K_PACK_X86_SIMD)
+
+static inline __m128i nvjpeg2k_pack_shift_sse2(__m128i value,
+                                               __m128i mask, int shift)
+{
+    value = _mm_and_si128(value, mask);
+    if (shift > 0)
+        value = _mm_slli_epi16(value, shift);
+    else if (shift < 0)
+        value = _mm_srli_epi16(value, -shift);
+    return value;
+}
+
+static NVJPEG2K_PACK_TARGET_SSE2 void
+nvjpeg2k_pack_u8_sse2(uint8_t *dst, const uint8_t *src, uint32_t width,
+                     uint32_t mask, int shift)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i maskv = _mm_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 16 <= width; x += 16) {
+        __m128i bytes = _mm_loadu_si128((const __m128i *)(src + x));
+        __m128i lo = _mm_unpacklo_epi8(bytes, zero);
+        __m128i hi = _mm_unpackhi_epi8(bytes, zero);
+        lo = nvjpeg2k_pack_shift_sse2(lo, maskv, shift);
+        hi = nvjpeg2k_pack_shift_sse2(hi, maskv, shift);
+        _mm_storeu_si128((__m128i *)(dst + x), _mm_packus_epi16(lo, hi));
+    }
+
+    for (; x < width; x++)
+        dst[x] = (uint8_t)nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
+static NVJPEG2K_PACK_TARGET_SSE2 void
+nvjpeg2k_pack_u16_sse2(uint16_t *dst, const uint16_t *src, uint32_t width,
+                      uint32_t mask, int shift)
+{
+    const __m128i maskv = _mm_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 8 <= width; x += 8) {
+        __m128i value = _mm_loadu_si128((const __m128i *)(src + x));
+        value = nvjpeg2k_pack_shift_sse2(value, maskv, shift);
+        _mm_storeu_si128((__m128i *)(dst + x), value);
+    }
+
+    for (; x < width; x++)
+        dst[x] = nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
+static NVJPEG2K_PACK_TARGET_AVX2 void
+nvjpeg2k_pack_u8_avx2(uint8_t *dst, const uint8_t *src, uint32_t width,
+                     uint32_t mask, int shift)
+{
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i maskv = _mm256_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 32 <= width; x += 32) {
+        __m256i bytes = _mm256_loadu_si256((const __m256i *)(src + x));
+        __m256i lo = _mm256_unpacklo_epi8(bytes, zero);
+        __m256i hi = _mm256_unpackhi_epi8(bytes, zero);
+        lo = _mm256_and_si256(lo, maskv);
+        hi = _mm256_and_si256(hi, maskv);
+        if (shift > 0) {
+            lo = _mm256_slli_epi16(lo, shift);
+            hi = _mm256_slli_epi16(hi, shift);
+        } else if (shift < 0) {
+            lo = _mm256_srli_epi16(lo, -shift);
+            hi = _mm256_srli_epi16(hi, -shift);
+        }
+        _mm256_storeu_si256((__m256i *)(dst + x), _mm256_packus_epi16(lo, hi));
+    }
+
+    for (; x < width; x++)
+        dst[x] = (uint8_t)nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
+static NVJPEG2K_PACK_TARGET_AVX2 void
+nvjpeg2k_pack_u16_avx2(uint16_t *dst, const uint16_t *src, uint32_t width,
+                      uint32_t mask, int shift)
+{
+    const __m256i maskv = _mm256_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 16 <= width; x += 16) {
+        __m256i value = _mm256_loadu_si256((const __m256i *)(src + x));
+        value = _mm256_and_si256(value, maskv);
+        if (shift > 0)
+            value = _mm256_slli_epi16(value, shift);
+        else if (shift < 0)
+            value = _mm256_srli_epi16(value, -shift);
+        _mm256_storeu_si256((__m256i *)(dst + x), value);
+    }
+
+    for (; x < width; x++)
+        dst[x] = nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
+/*
+ * SSE2 has no byte shuffle.  It still vectorizes the mask/shift stage and
+ * leaves only the RGB interleave scalar.  AVX2 uses pshufb for the complete
+ * four-pixel interleave below.
+ */
+static NVJPEG2K_PACK_TARGET_SSE2 void
+nvjpeg2k_pack_xyz4_sse2(uint16_t *dst, const uint16_t *rx,
+                       const uint16_t *ry, const uint16_t *rz)
+{
+    const __m128i mask = _mm_set1_epi16(0x0FFF);
+    uint16_t r[4], g[4], b[4];
+    __m128i rv = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)rx), mask, 4);
+    __m128i gv = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)ry), mask, 4);
+    __m128i bv = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)rz), mask, 4);
+
+    _mm_storel_epi64((__m128i *)r, rv);
+    _mm_storel_epi64((__m128i *)g, gv);
+    _mm_storel_epi64((__m128i *)b, bv);
+    for (int i = 0; i < 4; i++) {
+        dst[3 * i + 0] = r[i];
+        dst[3 * i + 1] = g[i];
+        dst[3 * i + 2] = b[i];
+    }
+}
+
+static NVJPEG2K_PACK_TARGET_AVX2 void
+nvjpeg2k_pack_xyz4_avx2(uint16_t *dst, const uint16_t *rx,
+                       const uint16_t *ry, const uint16_t *rz)
+{
+    const __m128i mask = _mm_set1_epi16(0x0FFF);
+    const __m128i r = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)rx), mask, 4);
+    const __m128i g = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)ry), mask, 4);
+    const __m128i b = nvjpeg2k_pack_shift_sse2(
+        _mm_loadl_epi64((const __m128i *)rz), mask, 4);
+    const __m128i r0 = _mm_setr_epi8(0, 1, -1, -1, -1, -1, 2, 3,
+                                     -1, -1, -1, -1, 4, 5, -1, -1);
+    const __m128i g0 = _mm_setr_epi8(-1, -1, 0, 1, -1, -1, -1, -1,
+                                     2, 3, -1, -1, -1, -1, 4, 5);
+    const __m128i b0 = _mm_setr_epi8(-1, -1, -1, -1, 0, 1, -1, -1,
+                                     -1, -1, 2, 3, -1, -1, -1, -1);
+    const __m128i r1 = _mm_setr_epi8(-1, -1, 6, 7, -1, -1, -1, -1,
+                                     -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i g1 = _mm_setr_epi8(-1, -1, -1, -1, 6, 7, -1, -1,
+                                     -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i b1 = _mm_setr_epi8(4, 5, -1, -1, -1, -1, 6, 7,
+                                     -1, -1, -1, -1, -1, -1, -1, -1);
+    __m128i first = _mm_or_si128(_mm_shuffle_epi8(r, r0),
+                                 _mm_or_si128(_mm_shuffle_epi8(g, g0),
+                                              _mm_shuffle_epi8(b, b0)));
+    __m128i second = _mm_or_si128(_mm_shuffle_epi8(r, r1),
+                                  _mm_or_si128(_mm_shuffle_epi8(g, g1),
+                                               _mm_shuffle_epi8(b, b1)));
+
+    _mm_storeu_si128((__m128i *)dst, first);
+    _mm_storel_epi64((__m128i *)(dst + 8), second);
+}
+
+#endif
+
+static inline int nvjpeg2k_pack_simd_mode(int cpu_flags)
+{
+#if defined(NVJPEG2K_PACK_X86_SIMD)
+#if !defined(NVJPEG2K_PACK_FORCE_SCALAR)
+    if (cpu_flags & AV_CPU_FLAG_AVX2)
+        return 2;
+    if (cpu_flags & AV_CPU_FLAG_SSE2)
+        return 1;
+#else
+    (void)cpu_flags;
+#endif
+#else
+    (void)cpu_flags;
+#endif
+    return 0;
+}
+
+static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
+                                           const void *src, size_t src_pitch,
+                                           int bpp, int dst_b, uint32_t width,
+                                           uint32_t height, int depth, int prec,
+                                           int cpu_flags)
+{
+    const int shift = depth - prec;
+    const uint32_t mask = nvjpeg2k_pack_mask(prec);
+    const int simd = nvjpeg2k_pack_simd_mode(cpu_flags);
+
+    if (shift >= 32 || shift <= -32)
+        return -1;
+    if (shift == 0) {
+        for (uint32_t y = 0; y < height; y++)
+            memcpy(dst + (size_t)y * dst_stride,
+                   (const uint8_t *)src + (size_t)y * src_pitch,
+                   (size_t)width * dst_b);
+        return 0;
+    }
+
+    for (uint32_t y = 0; y < height; y++) {
+        uint8_t *d = dst + (size_t)y * dst_stride;
+        const uint8_t *s = (const uint8_t *)src + (size_t)y * src_pitch;
+
+#if defined(NVJPEG2K_PACK_X86_SIMD)
+        if (bpp == 1 && dst_b == 1) {
+            if (simd == 2)
+                nvjpeg2k_pack_u8_avx2(d, s, width, mask, shift);
+            else if (simd == 1)
+                nvjpeg2k_pack_u8_sse2(d, s, width, mask, shift);
+            else
+                for (uint32_t x = 0; x < width; x++)
+                    d[x] = (uint8_t)nvjpeg2k_pack_shift_sample(s[x], mask, shift);
+            continue;
+        }
+        if (bpp == 2 && dst_b == 2) {
+            if (simd == 2)
+                nvjpeg2k_pack_u16_avx2((uint16_t *)d, (const uint16_t *)s,
+                                       width, mask, shift);
+            else if (simd == 1)
+                nvjpeg2k_pack_u16_sse2((uint16_t *)d, (const uint16_t *)s,
+                                       width, mask, shift);
+            else
+                for (uint32_t x = 0; x < width; x++)
+                    ((uint16_t *)d)[x] = nvjpeg2k_pack_shift_sample(
+                        ((const uint16_t *)s)[x], mask, shift);
+            continue;
+        }
+#endif
+        for (uint32_t x = 0; x < width; x++) {
+            uint16_t value = bpp == 1 ? s[x] : ((const uint16_t *)s)[x];
+            uint16_t packed = nvjpeg2k_pack_shift_sample(value, mask, shift);
+            if (dst_b == 1)
+                d[x] = (uint8_t)packed;
+            else
+                ((uint16_t *)d)[x] = packed;
+        }
+    }
+    return 0;
+}
+
+static inline int nvjpeg2k_pack_xyz12le(uint8_t *dst, int dst_stride,
+                                        const void *src_r, size_t pitch_r,
+                                        const void *src_g, size_t pitch_g,
+                                        const void *src_b, size_t pitch_b,
+                                        uint32_t width, uint32_t height,
+                                        int cpu_flags)
+{
+    const int simd = nvjpeg2k_pack_simd_mode(cpu_flags);
+
+    for (uint32_t y = 0; y < height; y++) {
+        uint16_t *d = (uint16_t *)(dst + (size_t)y * dst_stride);
+        const uint16_t *r = (const uint16_t *)((const uint8_t *)src_r +
+                                               (size_t)y * pitch_r);
+        const uint16_t *g = (const uint16_t *)((const uint8_t *)src_g +
+                                               (size_t)y * pitch_g);
+        const uint16_t *b = (const uint16_t *)((const uint8_t *)src_b +
+                                               (size_t)y * pitch_b);
+        uint32_t x = 0;
+
+#if defined(NVJPEG2K_PACK_X86_SIMD)
+        if (simd == 2) {
+            for (; x + 4 <= width; x += 4)
+                nvjpeg2k_pack_xyz4_avx2(d + 3 * x, r + x, g + x, b + x);
+        } else if (simd == 1) {
+            for (; x + 4 <= width; x += 4)
+                nvjpeg2k_pack_xyz4_sse2(d + 3 * x, r + x, g + x, b + x);
+        }
+#endif
+        for (; x < width; x++) {
+            d[3 * x + 0] = (uint16_t)((r[x] & 0x0FFF) << 4);
+            d[3 * x + 1] = (uint16_t)((g[x] & 0x0FFF) << 4);
+            d[3 * x + 2] = (uint16_t)((b[x] & 0x0FFF) << 4);
+        }
+    }
+    return 0;
+}
+
+#endif

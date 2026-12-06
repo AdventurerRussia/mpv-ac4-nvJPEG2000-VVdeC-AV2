@@ -34,6 +34,7 @@
 #include "codec_internal.h"
 #include "hwconfig.h"
 #include "decode.h"
+#include "nvjpeg2k_pack.h"
 
 #include <inttypes.h>
 
@@ -1492,28 +1493,14 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     return avpkt->size;
 }
 
-static void store_sample(uint8_t *dst, int hi, unsigned v, int shift)
-{
-    if (shift > 0)
-        v <<= shift;
-    else if (shift < 0)
-        v >>= -shift;
-    if (hi) {
-        uint16_t *d = (uint16_t *)dst;
-        *d = (uint16_t)v;
-    } else {
-        *dst = (uint8_t)v;
-    }
-}
-
 static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
                       int plane, const void *src, size_t src_pitch, int bpp,
                       uint32_t W, uint32_t H, int prec)
 {
-    int pw, ph, depth, shift, hi, dst_b, cw = 0, ch = 0;
+    int pw, ph, depth, dst_b, cw = 0, ch = 0;
     uint8_t *dst;
     int dstride;
-    const uint8_t *sbase;
+    int ret;
 
     if (plane < 0 || plane >= desc->nb_components || !frame->data[plane])
         return AVERROR_INVALIDDATA;
@@ -1526,29 +1513,12 @@ static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
     if ((int)W != pw || (int)H != ph)
         return AVERROR_PATCHWELCOME;
     depth = desc->comp[plane].depth;
-    shift = depth - prec;
-    if (shift >= 32 || shift <= -32)
-        return AVERROR_PATCHWELCOME;
-    hi = depth > 8;
-    dst_b = hi ? 2 : 1;
+    dst_b = depth > 8 ? 2 : 1;
     dst = frame->data[plane];
     dstride = frame->linesize[plane];
-    sbase = src;
-    if (shift == 0) {
-        av_image_copy_plane(dst, dstride, sbase, (int)src_pitch,
-                            (int)W * dst_b, (int)H);
-        return 0;
-    }
-    for (uint32_t y = 0; y < H; y++) {
-        uint8_t *d = dst + (size_t)y * dstride;
-        const uint8_t *s = sbase + (size_t)y * src_pitch;
-        for (uint32_t x = 0; x < W; x++) {
-            unsigned v = bpp == 1 ? s[x] : ((const uint16_t *)s)[x];
-            v &= (prec >= 16) ? 0xFFFFu : ((1u << prec) - 1u);
-            store_sample(d + (size_t)x * dst_b, hi, v, shift);
-        }
-    }
-    return 0;
+    ret = nvjpeg2k_pack_plane_data(dst, dstride, src, src_pitch, bpp, dst_b,
+                                   W, H, depth, prec, av_get_cpu_flags());
+    return ret < 0 ? AVERROR_PATCHWELCOME : 0;
 }
 
 static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *frame,
@@ -1567,17 +1537,11 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
         int dstride = frame->linesize[0];
         if ((int)W != frame->width || (int)H != frame->height || !frame->data[0])
             return AVERROR_PATCHWELCOME;
-        for (uint32_t y = 0; y < H; y++) {
-            uint16_t *d = (uint16_t *)(frame->data[0] + (size_t)y * dstride);
-            const uint16_t *rx = (const uint16_t *)((uint8_t *)ctx->host_buf[0] + (size_t)y * ctx->dev_pitch[0]);
-            const uint16_t *ry = (const uint16_t *)((uint8_t *)ctx->host_buf[1] + (size_t)y * ctx->dev_pitch[1]);
-            const uint16_t *rz = (const uint16_t *)((uint8_t *)ctx->host_buf[2] + (size_t)y * ctx->dev_pitch[2]);
-            for (uint32_t x = 0; x < W; x++) {
-                d[3 * x + 0] = (uint16_t)((rx[x] & 0x0FFF) << 4);
-                d[3 * x + 1] = (uint16_t)((ry[x] & 0x0FFF) << 4);
-                d[3 * x + 2] = (uint16_t)((rz[x] & 0x0FFF) << 4);
-            }
-        }
+        nvjpeg2k_pack_xyz12le(frame->data[0], dstride,
+                              ctx->host_buf[0], ctx->dev_pitch[0],
+                              ctx->host_buf[1], ctx->dev_pitch[1],
+                              ctx->host_buf[2], ctx->dev_pitch[2],
+                              W, H, av_get_cpu_flags());
         set_color_metadata(avctx, frame, desc, col, jp2_cs, ncomp);
         return 0;
     }
