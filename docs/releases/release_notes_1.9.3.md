@@ -12,6 +12,8 @@
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.
 - Added repeatable background and first-launch validation scripts.
+- The portable archive's `mpv/mpv.conf` enables `nvapi-power=auto`; the
+  compiled mpv default remains `off` for standalone or custom configurations.
 
 ### Validation
 
