@@ -1028,6 +1028,17 @@ static int cinema_rsiz(int rsiz)
            p == AV_PROFILE_JPEG2000_DCINEMA_4K;
 }
 
+static void set_dcp_color_metadata(AVCodecContext *avctx)
+{
+    /* SMPTE ST 428-1 uses CIE XYZ with a 2.6 transfer characteristic.
+     * FFmpeg represents the XYZ/YZX matrix with AVCOL_SPC_RGB. */
+    avctx->color_primaries = AVCOL_PRI_SMPTE428;
+    avctx->color_trc       = AVCOL_TRC_SMPTE428;
+    avctx->colorspace      = AVCOL_SPC_RGB;
+    avctx->color_range     = AVCOL_RANGE_JPEG;
+    avctx->chroma_sample_location = AVCHROMA_LOC_UNSPECIFIED;
+}
+
 static enum NVColor classify_color(AVCodecContext *avctx, nvjpeg2kColorSpace_t jp2_cs,
                                    uint32_t ncomp, int prec, int rsiz, int mct)
 {
@@ -1051,11 +1062,12 @@ static void set_color_metadata(AVCodecContext *avctx, AVFrame *frame,
 {
     /* 1. Digital Cinema XYZ: strictly SMPTE 428-1, ignore any conflicting avctx values */
     if (col == NVCOL_XYZ || frame->format == AV_PIX_FMT_XYZ12LE) {
-        frame->color_primaries = AVCOL_PRI_SMPTE428;
-        frame->color_trc       = AVCOL_TRC_SMPTE428;
-        frame->colorspace      = AVCOL_SPC_RGB;
-        frame->color_range     = AVCOL_RANGE_JPEG;
-        frame->chroma_location = AVCHROMA_LOC_UNSPECIFIED;
+        set_dcp_color_metadata(avctx);
+        frame->color_primaries = avctx->color_primaries;
+        frame->color_trc       = avctx->color_trc;
+        frame->colorspace      = avctx->colorspace;
+        frame->color_range     = avctx->color_range;
+        frame->chroma_location = avctx->chroma_sample_location;
         return;
     }
 
@@ -1454,6 +1466,7 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         ctx->sw->width = avctx->width;
         ctx->sw->height = avctx->height;
         ctx->sw->pix_fmt = AV_PIX_FMT_NONE;
+        ctx->sw->profile = avctx->profile;
         ctx->sw->color_primaries = avctx->color_primaries;
         ctx->sw->color_trc = avctx->color_trc;
         ctx->sw->colorspace = avctx->colorspace;
@@ -1471,6 +1484,16 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         av_log(avctx, AV_LOG_INFO,
                "nvjpeg2k: stream is not supported on the GPU, using software jpeg2000\n");
     }
+
+    /* A decoder instance can switch between stream signatures.  Keep the
+     * fallback context's metadata synchronized for every packet, not only
+     * when the software decoder is first allocated. */
+    ctx->sw->profile = avctx->profile;
+    ctx->sw->color_primaries = avctx->color_primaries;
+    ctx->sw->color_trc = avctx->color_trc;
+    ctx->sw->colorspace = avctx->colorspace;
+    ctx->sw->color_range = avctx->color_range;
+    ctx->sw->chroma_sample_location = avctx->chroma_sample_location;
 
     av_frame_unref(frame);
     ret = avcodec_send_packet(ctx->sw, avpkt);
@@ -1747,6 +1770,14 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         return 0;
 
     parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off, &has_nlt3, &sig);
+
+    /* Apply DCP colorimetry before any early software fallback.  The GPU path
+     * reaches set_color_metadata() later, but unsupported DCP streams can
+     * leave through bad_off/NLT/other fallback branches first. */
+    if (sig.valid && sig.ncomp == 3 && sig.precision == 12 && cinema_rsiz(sig.rsiz)) {
+        avctx->profile = sig.rsiz & 0x3fff;
+        set_dcp_color_metadata(avctx);
+    }
 
     if (ctx->has_unsupported_sig && sig.valid) {
         if (sig_matches(&ctx->unsupported_sig, &sig)) {

@@ -16,6 +16,14 @@
 - Added `tests/benchmark_t23_simd_pack.c` and `agent/benchmark_nvjpeg2k_pack.ps1` for repeatable scalar-control versus SIMD measurements.
 - Registered T23 in `agent/run_all_tests.ps1` so the SIMD packing test runs with the complete regression suite.
 
+### Bug Fixes
+
+#### DCP XYZ12LE colorimetry on software fallback
+
+- Propagated SMPTE ST 428-1 metadata (`smpte428` primaries and transfer, `gbr`/XYZ colorspace, and full range) to `XYZ12LE` frames when a DCP stream enters the software fallback path.
+- Applied the DCP metadata before early fallback exits and synchronized it when the fallback decoder is reused for a new stream signature.
+- Added `tests/test_t24_xyz12_colorimetry.c` for normal system-memory decode and forced software fallback coverage.
+
 #### Performance (focused helper benchmark)
 
 Seven-run medians on a padded `1920×1080` workload, comparing the scalar control build with the AVX2-dispatched build:
@@ -29,13 +37,13 @@ The end-to-end decoder run remained within measurement noise because GPU decode,
 
 ### Verification
 
-- Full regression: `20 PASS, 0 FAILED`.
+- Full regression: `21 PASS, 0 FAILED`.
 - Sample suite: `29 PASS` (`25` GPU, `4` software-fallback checks).
 - Scalar and AVX2 benchmark checksums matched.
 
 ### Patches Updated
 
-- `patches/ffmpeg-9.0.2-nvjpeg2k.patch` — added `nvjpeg2k_pack.h` and integrated SIMD CPU packing into the JPEG 2000 decoder.
+- `patches/ffmpeg-9.0.2-nvjpeg2k.patch` — added `nvjpeg2k_pack.h`, integrated SIMD CPU packing, and fixed DCP `XYZ12LE` metadata propagation in the JPEG 2000 decoder.
 
 ### Component Versions
 
