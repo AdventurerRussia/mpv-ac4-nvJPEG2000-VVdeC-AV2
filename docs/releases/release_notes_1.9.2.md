@@ -40,5 +40,12 @@ PCIe readings are device-wide `nvidia-smi dmon` telemetry, not process-specific.
 
 - **mpv**: `0.42.0-dev`
 - **FFmpeg**: `n9.0.2`
+- **AC-4 decoder**: custom FFmpeg decoder with Dolby Atmos/immersive-audio parsing
+- **libass**: bundled subtitle renderer
 - **nvJPEG2000**: `0.12.0` runtime
+- **CUDA**: NVIDIA CUDA Driver API runtime via `nvcuda.dll`
+- **libvvdec / VVdeC**: `v3.4.0-dev`
+- **libdav2d / dav2d**: bundled AV2 software decoder
 - **libplacebo**: `v7.387.0`
+- **Vulkan**: bundled Vulkan loader and `gpu-next` interop path
+- **NVIDIA driver used for verification**: `621.47`
