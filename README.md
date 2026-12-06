@@ -110,7 +110,7 @@ MPV-AC4-nvJPEG2000-Windows-x64/
 
 - `libavcodec/kbdwin.h` increases `FF_KBD_WINDOW_MAX` from 1024 to 2048 points for the 2048-point AC-4 Kaiser-Bessel window.
 - `libavcodec/ac4dec.c` implements an internal scalar FFT helper required by this port without depending on private, unexported FFmpeg DSP symbols.
-- `libavcodec/ac4_parser.c` uses the FFmpeg 9.0 internal parser API; the FFmpeg 7.1 patch uses the corresponding public parser structure.
+- `libavcodec/ac4_parser.c` uses the FFmpeg 9.0 internal parser API.
 - `ff_ac4_decoder` and `ff_ac4_parser` are registered by the codec/parser registration paths and the FFmpeg Makefiles.
 
 ### NVIDIA nvJPEG2000
