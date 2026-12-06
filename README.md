@@ -1,6 +1,6 @@
 # MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
 
-[![Build](https://img.shields.io/badge/build-1.9.4-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
+[![Build](https://img.shields.io/badge/build-1.9.8-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
 [![mpv](https://img.shields.io/badge/mpv-0.42.0--dev-orange?style=flat-square)](https://github.com/mpv-player/mpv)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-9.0.2-red?style=flat-square)](https://github.com/FFmpeg/FFmpeg/tree/release/9.0)
 [![VVdeC](https://img.shields.io/badge/VVdeC-3.4.0--dev-blue?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
@@ -42,7 +42,12 @@ The upstream FFmpeg codebase provides AC-4 stream demuxing but does not include 
 
 ### NVIDIA nvJPEG2000
 
-The optional `jpeg2000_nvjpeg` decoder uses NVIDIA nvJPEG2000 and the CUDA driver API to decode supported JPEG 2000 streams on the GPU. Select it in mpv with `--vd=jpeg2000_nvjpeg`. The regular FFmpeg `jpeg2000` software decoder remains available and is used unless the GPU decoder is explicitly selected or a stream/frame is not supported on the GPU.
+The optional `jpeg2000_nvjpeg` decoder uses NVIDIA nvJPEG2000 and the CUDA driver API to decode supported JPEG 2000 streams on the GPU. The Windows portable profile selects it first with `--vd=jpeg2000_nvjpeg`; mpv then keeps the regular FFmpeg `jpeg2000` decoder as a fallback on AMD or when CUDA is unavailable. For video hardware acceleration the profile uses `--gpu-api=d3d11 --hwdec=nvdec,d3d11va`: NVIDIA tries CUDA/NVDEC first, while AMD falls through to D3D11VA without a launcher.
+
+The native mpv CUDA–D3D11 output path is provided by
+`patches/mpv-0.42.0-cuda-d3d11-interop.patch`. It maps shared D3D11 textures
+to CUDA arrays for `gpu-next`, preserving GPU residency on NVIDIA while
+retaining the ordered D3D11VA fallback for non-NVIDIA adapters.
 
 GPU support is intentionally conditional. Unknown subsampling, signed components, precisions outside 1–16, unsupported non-linear transforms and non-zero image/tile offsets fall back to the software decoder. Unsupported streams are handled using the fallback logic in `src/nvjpeg2kdec.c`; a single bad/corrupt packet is not assumed to permanently disable all GPU decoding.
 
@@ -222,14 +227,20 @@ cd ..
 
 The `--enable-libdav2d` option must correspond to the installed build/configuration added by the dav2d patch. Verify `./configure --help` and the actual patch before relying on this command.
 
-### 3. Optional: Apply mpv VVdeC Priority Patch
+### 3. Apply mpv integration patches
 
 ```bash
 git clone --depth 1 https://github.com/mpv-player/mpv.git mpv
 cd mpv
+git apply ../patches/mpv-0.42.0-cuda-d3d11-interop.patch
 git apply ../patches/mpv-0.42.0-libvvdec-priority.patch
+git apply ../patches/mpv-0.42.0-nvapi-power-profile.patch
 cd ..
 ```
+
+The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features to be
+enabled by the build configuration. The portable release uses
+`--gpu-api=d3d11 --hwdec=nvdec,d3d11va`.
 
 ### 4. Build mpv
 

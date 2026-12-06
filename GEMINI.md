@@ -47,7 +47,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 
 ---
 
-## 4. Development & Audit Rules (T01–T23)
+## 4. Development & Audit Rules (T01–T26)
 When working on decoder tasks and audit items:
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
@@ -59,6 +59,8 @@ When working on decoder tasks and audit items:
    - Do not invent CUDA Driver or nvJPEG2000 functions/flags. Check exact signatures in `nvjpeg2k_loader.h` and official CUDA Toolkit documentation.
 4. **Hardware Claims**:
    - Never invent or guess FPS, latency, PCIe bandwidth, or memory numbers without physical hardware benchmarks.
+5. **D3D11 Interop Integration**:
+   - `tests/test_t25_cuda_d3d11_interop.ps1` is a hardware integration test. It skips cleanly when `nvcuda.dll` is unavailable and otherwise requires the rebuilt `mpv.exe` to complete a hidden 10-second `gpu-next`/D3D11 playback with `jpeg2000_nvjpeg`, `cuda[gbrp12]`, and no DtoH/CPU-pack counters.
 
 ---
 
@@ -84,7 +86,7 @@ When working on decoder tasks and audit items:
 - All player distribution files must be placed inside this `MPV-AC4-nvJPEG2000-Windows-x64/` folder.
 - The player distribution must be clean: strictly no user scripts (`.lua`) or temporary files.
 - Placeholders for user storage MUST be included as empty directories: `fonts/`, `mpv/`, `scripts/`, `script-opts/`, `shaders/`.
-- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested CUDA/Vulkan zero-copy defaults for JPEG 2000.
+- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested automatic NVIDIA/AMD D3D11 profile.
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - `yt-dlp.exe` must always be checked and updated to the latest available upstream version (`yt-dlp -U`) before packaging.
 - Temporary build or decoder directories like `DECODIR` must never be included.
@@ -100,6 +102,8 @@ When working on decoder tasks and audit items:
   - `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`–`test_t24_xyz12_colorimetry.c`; `test_t07_sticky.c` includes SIZ subsampling parser tests `7-16`/`7-17`; `test_t12_pixfmt.c` includes e2e `jpeg2000_nvjpeg` `YA8` SW fallback test `12-15` against `avcodec-63.dll`; `test_t16_mem_cleanup.c` verifies GPU/pinned buffer release on `use_hw` and sticky fallback; `test_t17_cuda_stream.c` verifies non-blocking `CUstream` lifecycle and fallback; `test_t18_hw_pool_size.c` verifies `initial_pool_size` calculation with `extra_hw_frames` and `hw_pool_size`; `test_t19_sw_fallback_threads.c` verifies `FF_THREAD_SLICE` multi-threaded SW fallback sync decode; `test_t20_get_format_cache.c` verifies `ff_get_format()` negotiation caching and invalidation; `test_t21_hw_formats.c` verifies exact-precision CUDA zero-copy format selection; `test_t22_stream_parse_mode.c` verifies JP2 vs raw J2K `StreamParse` `save_metadata` dispatch; `test_t23_simd_pack.c` verifies scalar/SSE2/AVX2 plane and `XYZ12LE` packing against an independent scalar reference; `test_t24_xyz12_colorimetry.c` verifies DCP `XYZ12LE` metadata on both the GPU/system-memory path and software fallback path).
   - `tests/test_t14_zero_copy.ps1` — hardware integration test for the deployed FFmpeg CUDA path; confirms the supplied CUDA context, CUDA hardware frames, `GBRP12LE`, and byte-exact plane parity against system-memory output.
   - `tests/test_t15_differential.ps1` — differential and edge-case test suite comparing `jpeg2000_nvjpeg` against native `jpeg2000` (synthetic lossless parity via `opj_compress`, sample PSNR with `setparams`, and truncated/corrupt bitstream resilience).
+  - `tests/test_t25_cuda_d3d11_interop.ps1` — hidden NVIDIA integration test for the native CUDA–D3D11 path; stages the rebuilt executable with the portable DLL set, saves `tests/results/cuda_d3d11_interop/latest.log`, and rejects DtoH/CPU-pack fallback or missing runtime evidence.
+  - `tests/test_t26_d3d11va_fallback.ps1` — validates the ordered `nvdec,d3d11va` profile and a vendor-neutral D3D11VA H.264 playback path.
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
     - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
     - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
@@ -113,7 +117,7 @@ When working on decoder tasks and audit items:
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T24, plus T14/T15) with automated compilation.
+  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T26, plus T14/T15) with automated compilation.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
@@ -124,7 +128,7 @@ When working on decoder tasks and audit items:
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
 - `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
-- `release_assets_1.9.7/` — current local staging directory for the Windows x64 release archive.
+- `release_assets_1.9.8/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
 - `docs/` — Release notes (`docs/releases/`), audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
@@ -155,6 +159,7 @@ When working on decoder tasks and audit items:
 - `GBRP12LE` is registered in `libavutil/hwcontext_cuda.c` / `hwcontext_cuda.h`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
 - Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
 - Do not add `AV_CODEC_CAP_DR1` back: direct `AVHWFramesContext` allocation is intentional.
+- The native mpv D3D11 interop backend (`src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`) registers shared D3D11 textures with `cuGraphicsD3D11RegisterResource`, maps CUDA arrays directly, and uses full CUDA stream synchronization before `gpu-next` samples them. The release profile uses `--gpu-api=d3d11` with `--hwdec=nvdec,d3d11va`: NVIDIA uses CUDA/NVDEC first, while AMD or a CUDA initialization failure falls through to D3D11VA.
 
 ## 10. Tool Paths
 - `ffmpeg.exe`: `R:\install\bin\ffmpeg.exe`
@@ -164,9 +169,9 @@ When working on decoder tasks and audit items:
 
 ## 11. Release Archive Configuration and DLL Policy
 - The clean archive config is generated inline by `agent/make_release_zip.ps1`; `R:\MPV PLAYER AC-4` is automatically synchronized with that clean payload whenever `make_release_zip.ps1` runs.
-- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec`, `hwdec-codecs=jpeg2000`, `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=winvk`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`).
+- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`). mpv's normal decoder list keeps the regular `jpeg2000` decoder as the fallback when nvJPEG2000 is unavailable.
 - Required MinGW/runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`, `libz-1.dll`, etc., resolved by `objdump.exe` in `make_release_zip.ps1`) must stay bundled for clean Windows machines.
-- Packaging validation must verify: no `.lua` files, `libvvdec.dll` present, empty config placeholders preserved, and required `mpv.conf` keys present.
+- Packaging validation must verify: no `.lua` files, `libvvdec.dll` present, empty config placeholders preserved, required `mpv.conf` keys present, and every imported MinGW/FFmpeg/runtime DLL is present in the staged archive. A missing import such as `libiconv-3.dll` must fail packaging rather than be masked by copying the incompatible `libiconv-2.dll`.
 
 ## 12. Continuation Checklist for Another AI
 1. Read this file and [jpeg2000_decoder_audit_followup_2026-12-06.md](file:///R:/docs/jpeg2000_decoder_audit_followup_2026-12-06.md) before changing decoder behavior.

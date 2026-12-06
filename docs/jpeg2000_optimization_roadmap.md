@@ -16,3 +16,14 @@ Target file: `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c` (and `nvjpeg2k_loade
 | 8 | SIMD-веторизация (SSE2/AVX2) в `pack_plane()` и `XYZ12LE` в `pack_frame()` | CPU (системный вывод и DCP `XYZ12LE`) | Средняя | `DONE` | Добавлен общий `nvjpeg2k_pack.h` с runtime-dispatch через `av_get_cpu_flags()`: AVX2 → SSE2 → scalar fallback. T23 сравнивает production helper с независимым scalar-эталоном для разных глубин, сдвигов, pitch/stride, хвостов и `XYZ12LE`; все доступные режимы PASS. Focused A/B benchmark: `pack_plane()` +22.4% throughput, `XYZ12LE` +22.9%; полный decoder run не является packing-bound. |
 | 9 | Double-buffering (2 `decode_state` + 2 `CUstream`) для перекрытия GPU decode и DtoH/pack | Общая пропускная способность (FPS) в system-memory режиме | Высокая | `OPEN` | Удваивает внутреннюю память `decode_state` в VRAM. |
 | 10 | Кастомный пул аллокаторов через `nvjpeg2kCreateV2()` | VRAM / стабильность времени кадра при смене разрешений | Высокая | `OPEN` | Актуально при частой смене разрешений в плейлисте. |
+
+## Дополнительная интеграционная работа
+
+Оптимизационные задачи 9 и 10 остаются `OPEN`. Отдельно завершена интеграция вывода CUDA-фреймов в D3D11 для mpv:
+
+- добавлен native backend `src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`;
+- shared D3D11 textures регистрируются через `cuGraphicsD3D11RegisterResource` и мапятся в CUDA arrays без CPU/DtoH-копирования;
+- добавлен `tests/test_t25_cuda_d3d11_interop.ps1` в общий `agent/run_all_tests.ps1`;
+- NVIDIA RTX 4070 SUPER: T25 подтвердил выбор `jpeg2000_nvjpeg`, формат `cuda[gbrp12]`, успешное 10-секундное воспроизведение и отсутствие `transfer counters`, `DtoH calls` и `CPU pack calls`;
+- release-профиль теперь единый для Windows: `--gpu-api=d3d11 --hwdec=nvdec,d3d11va`; на NVIDIA первым выбирается CUDA/NVDEC, на AMD или при отказе CUDA — D3D11VA;
+- T26 дополнительно проверяет автоматический список и отдельный D3D11VA H.264 playback.

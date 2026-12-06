@@ -1,0 +1,256 @@
+warning: in the working copy of 'meson.build', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'video/out/hwdec/hwdec_cuda.c', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'video/out/hwdec/hwdec_cuda.h', LF will be replaced by CRLF the next time Git touches it
+diff --git a/meson.build b/meson.build
+index 2567e06..b9b5f22 100644
+--- a/meson.build
++++ b/meson.build
+@@ -176,6 +176,7 @@ sources = files(
+     'player/loadfile.c',
+     'player/main.c',
+     'player/misc.c',
++    'player/nvapi_pstate.c',
+     'player/osd.c',
+     'player/playloop.c',
+     'player/screenshot.c',
+@@ -1409,8 +1410,9 @@ if features['cuda-hwaccel']
+ endif
+ 
+ cuda_interop = get_option('cuda-interop').require(
+-    features['cuda-hwaccel'] and (features['gl'] or features['vulkan']),
+-    error_message: 'cuda-hwaccel and either gl or vulkan were not found!',
++    features['cuda-hwaccel'] and
++        (features['gl'] or features['vulkan'] or features['d3d11']),
++    error_message: 'cuda-hwaccel and gl, vulkan, or d3d11 were not found!',
+ )
+ features += {'cuda-interop': cuda_interop.allowed()}
+ if features['cuda-interop'] and features['gl']
+@@ -1419,6 +1421,9 @@ endif
+ if features['cuda-interop'] and features['vulkan']
+     sources += files('video/out/hwdec/hwdec_cuda_vk.c')
+ endif
++if features['cuda-interop'] and features['d3d11']
++    sources += files('video/out/hwdec/hwdec_cuda_d3d11.c')
++endif
+ 
+ android_media_ndk = get_option('android-media-ndk').require(
+     features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
+diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
+index 3995f46..41d8a62 100644
+--- a/video/out/hwdec/hwdec_cuda.c
++++ b/video/out/hwdec/hwdec_cuda.c
+@@ -63,6 +63,9 @@ static const struct cuda_interop_fn *interop_fns[] = {
+ #endif
+ #if HAVE_VULKAN
+     &cuda_vk_fn,
++#endif
++#if HAVE_D3D11
++    &cuda_d3d11_fn,
+ #endif
+     NULL
+ };
+@@ -107,7 +110,7 @@ static int cuda_init(struct ra_hwdec *hw)
+ 
+     if (!p->ext_init || !p->ext_uninit) {
+         MP_MSG(hw, level,
+-               "CUDA hwdec only works with OpenGL or Vulkan backends.\n");
++               "CUDA hwdec only works with OpenGL, Vulkan, or D3D11 backends.\n");
+         return -1;
+     }
+ 
+diff --git a/video/out/hwdec/hwdec_cuda.h b/video/out/hwdec/hwdec_cuda.h
+index d63f0ce..10fdbda 100644
+--- a/video/out/hwdec/hwdec_cuda.h
++++ b/video/out/hwdec/hwdec_cuda.h
+@@ -66,4 +66,6 @@ extern struct cuda_interop_fn cuda_gl_fn;
+ 
+ extern struct cuda_interop_fn cuda_vk_fn;
+ 
++extern struct cuda_interop_fn cuda_d3d11_fn;
++
+ int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func);
+
+warning: in the working copy of 'video/out/hwdec/hwdec_cuda_d3d11.c', LF will be replaced by CRLF the next time Git touches it
+diff --git a/video/out/hwdec/hwdec_cuda_d3d11.c b/video/out/hwdec/hwdec_cuda_d3d11.c
+new file mode 100644
+index 0000000..b0296ef
+--- /dev/null
++++ b/video/out/hwdec/hwdec_cuda_d3d11.c
+@@ -0,0 +1,176 @@
++/*
++ * Copyright (c) 2026
++ *
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "config.h"
++#include "hwdec_cuda.h"
++
++#include <d3d11.h>
++
++#include <libavutil/hwcontext.h>
++#include <libavutil/hwcontext_cuda.h>
++
++#include "video/out/d3d11/ra_d3d11.h"
++
++#define CHECK_CU(x) check_cu((mapper)->owner, (x), #x)
++
++struct ext_d3d11 {
++    CUgraphicsResource cu_res;
++};
++
++static bool cuda_ext_d3d11_init(struct ra_hwdec_mapper *mapper,
++                                const struct ra_format *format, int n)
++{
++    struct cuda_hw_priv *p_owner = mapper->owner->priv;
++    struct cuda_mapper_priv *p = mapper->priv;
++    CudaFunctions *cu = p_owner->cu;
++    HRESULT hr;
++    int ret = 0;
++
++    struct ext_d3d11 *ed3d = talloc_zero_ptrtype(NULL, ed3d);
++    p->ext[n] = ed3d;
++
++    ID3D11Device *device = ra_d3d11_get_device(mapper->ra);
++    if (!device)
++        return false;
++
++    DXGI_FORMAT dxgi_format = ra_d3d11_get_format(format);
++    if (dxgi_format == DXGI_FORMAT_UNKNOWN)
++        goto error_device;
++
++    // CUDA graphics interop requires a D3D11 resource that can be shared.
++    // The resource remains GPU-resident; CUDA writes the mapped array and
++    // gpu-next samples the same texture through the D3D11 RA.
++    D3D11_TEXTURE2D_DESC desc = {
++        .Width = mp_image_plane_w(&p->layout, n),
++        .Height = mp_image_plane_h(&p->layout, n),
++        .MipLevels = 1,
++        .ArraySize = 1,
++        .Format = dxgi_format,
++        .SampleDesc = { .Count = 1, .Quality = 0 },
++        .Usage = D3D11_USAGE_DEFAULT,
++        .BindFlags = D3D11_BIND_SHADER_RESOURCE,
++        .CPUAccessFlags = 0,
++        .MiscFlags = D3D11_RESOURCE_MISC_SHARED,
++    };
++
++    ID3D11Texture2D *texture = NULL;
++    hr = ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture);
++    if (FAILED(hr))
++        goto error_device;
++
++    mapper->tex[n] = ra_d3d11_wrap_tex(mapper->ra,
++                                       (ID3D11Resource *)texture);
++    ID3D11Texture2D_Release(texture);
++    if (!mapper->tex[n])
++        goto error_device;
++
++    ID3D11Resource *resource = ra_d3d11_get_raw_tex(mapper->ra, mapper->tex[n], NULL);
++    if (!resource)
++        goto error_device;
++
++    ret = CHECK_CU(cu->cuGraphicsD3D11RegisterResource(
++        &ed3d->cu_res, resource, CU_GRAPHICS_REGISTER_FLAGS_NONE));
++    ID3D11Resource_Release(resource);
++    if (ret < 0)
++        goto error_device;
++
++    ret = CHECK_CU(cu->cuGraphicsMapResources(1, &ed3d->cu_res, 0));
++    if (ret < 0)
++        goto error;
++
++    ret = CHECK_CU(cu->cuGraphicsSubResourceGetMappedArray(
++        &p->cu_array[n], ed3d->cu_res, 0, 0));
++    if (ret < 0)
++        goto error_mapped;
++
++    ret = CHECK_CU(cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0));
++    if (ret < 0)
++        goto error;
++
++    ID3D11Device_Release(device);
++    return true;
++
++error_mapped:
++    cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0);
++error:
++    if (ed3d->cu_res)
++        cu->cuGraphicsUnregisterResource(ed3d->cu_res);
++error_device:
++    ID3D11Device_Release(device);
++    return false;
++}
++
++static void cuda_ext_d3d11_uninit(const struct ra_hwdec_mapper *mapper, int n)
++{
++    struct cuda_hw_priv *p_owner = mapper->owner->priv;
++    struct cuda_mapper_priv *p = mapper->priv;
++    CudaFunctions *cu = p_owner->cu;
++    struct ext_d3d11 *ed3d = p->ext[n];
++
++    if (ed3d && ed3d->cu_res) {
++        CHECK_CU(cu->cuGraphicsUnregisterResource(ed3d->cu_res));
++        ed3d->cu_res = 0;
++    }
++    talloc_free(ed3d);
++}
++
++static bool cuda_d3d11_check(const struct ra_hwdec *hw)
++{
++    if (!ra_is_d3d11(hw->ra_ctx->ra))
++        return false;
++
++    return true;
++}
++
++static bool cuda_d3d11_init(const struct ra_hwdec *hw)
++{
++    struct cuda_hw_priv *p = hw->priv;
++    CudaFunctions *cu = p->cu;
++    ID3D11Device *device = ra_d3d11_get_device(hw->ra_ctx->ra);
++    if (!device)
++        return false;
++
++    if (!cu->cuD3D11GetDevices || !cu->cuGraphicsD3D11RegisterResource) {
++        MP_VERBOSE(hw, "CUDA D3D11 interop symbols are unavailable.\n");
++        ID3D11Device_Release(device);
++        return false;
++    }
++
++    CUdevice display_dev;
++    unsigned int device_count = 0;
++    int ret = check_cu(hw, cu->cuD3D11GetDevices(
++        &device_count, &display_dev, 1, device, CU_D3D11_DEVICE_LIST_ALL),
++        "cuD3D11GetDevices");
++    ID3D11Device_Release(device);
++    if (ret < 0 || device_count == 0)
++        return false;
++
++    ret = check_cu(hw, cu->cuCtxCreate(&p->display_ctx,
++                                       CU_CTX_SCHED_BLOCKING_SYNC, display_dev),
++                   "cuCtxCreate");
++    if (ret < 0)
++        return false;
++
++    p->decode_ctx = p->display_ctx;
++    // D3D11 graphics interop has no explicit semaphore path in the current
++    // CUDA loader. A full CUDA stream synchronization provides the required
++    // ordering before gpu-next samples the shared texture.
++    p->do_full_sync = true;
++    p->ext_init = cuda_ext_d3d11_init;
++    p->ext_uninit = cuda_ext_d3d11_uninit;
++    return true;
++}
++
++struct cuda_interop_fn cuda_d3d11_fn = {
++    .check = cuda_d3d11_check,
++    .init = cuda_d3d11_init,
++};
++
+
