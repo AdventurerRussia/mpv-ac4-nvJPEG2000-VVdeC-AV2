@@ -106,7 +106,7 @@ When working on decoder tasks and audit items:
     - `tests/ac4_eval/baseline.json` — Golden PCM SHA256 hashes for regression checks.
     - `tests/ac4_eval/results/<YYYYMMDD_HHMM>/` — Raw test logs, crash artifacts (`crashes/`), and `REPORT.md`.
 - `samples/` — Test media files:
-  - `samples/jpeg2000/` — J2K/JP2 box test files (`sample_colr_*.jp2`, `sample_nlt*.jp2`, `seq_*.j2k`) and video streams (`test_*.mkv`).
+  - `samples/jpeg2000/` — J2K/JP2 box test files (`sample_colr_*.jp2`, `sample_nlt*.jp2`, `seq_*.j2k`), video streams (`test_*.mkv`), and `zc_10s/` (9 10-second zero-copy format verification streams).
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
@@ -120,7 +120,7 @@ When working on decoder tasks and audit items:
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
 - `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
-- `release_assets_1.9.4/` — current local staging directory for the Windows x64 release archive.
+- `release_assets_1.9.5/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
 - `docs/` — Release notes (`docs/releases/`), audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
@@ -147,7 +147,7 @@ When working on decoder tasks and audit items:
 - **Incremental Rebuild Timestamp Gotcha**: When replacing `nvjpeg2kdec.c` with a file that has an older `LastWriteTime` than `nvjpeg2kdec.o`, update its timestamp (`touch`) before running `fast_rebuild_nvjpeg.ps1` so `make` recompiles `nvjpeg2kdec.o`.
 
 ## 9. Zero-Copy Architecture Notes
-- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes `GBRP12LE` frames directly into a CUDA `AVHWFramesContext`, falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
+- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP12LE`, `YUV444P16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
 - `GBRP12LE` is registered in `libavutil/hwcontext_cuda.c` / `hwcontext_cuda.h`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
 - Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
 - Do not add `AV_CODEC_CAP_DR1` back: direct `AVHWFramesContext` allocation is intentional.
