@@ -96,6 +96,7 @@ When working on decoder tasks and audit items:
 - `src/` — Source code for decoders and loaders (`nvjpeg2kdec.c`, `nvjpeg2k_loader.h`, `ac4dec.c`, `ac4_parser.c`, `libvvdec.c`).
 - `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`–`test_t13_pitch.c`; `test_t07_sticky.c` includes SIZ subsampling parser tests `7-16`/`7-17`; `test_t12_pixfmt.c` includes e2e `jpeg2000_nvjpeg` `YA8` SW fallback test `12-15` against `avcodec-63.dll`).
   - `tests/test_t14_zero_copy.ps1` — hardware integration test for the deployed FFmpeg CUDA path; confirms the supplied CUDA context, CUDA hardware frames, `GBRP12LE`, and byte-exact plane parity against system-memory output.
+  - `tests/test_t15_differential.ps1` — differential and edge-case test suite comparing `jpeg2000_nvjpeg` against native `jpeg2000` (synthetic lossless parity via `opj_compress`, sample PSNR with `setparams`, and truncated/corrupt bitstream resilience).
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
     - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
     - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
@@ -166,8 +167,8 @@ When working on decoder tasks and audit items:
 ## 12. Continuation Checklist for Another AI
 1. Read this file and [jpeg2000_decoder_audit_followup_2026-12-06.md](file:///R:/docs/jpeg2000_decoder_audit_followup_2026-12-06.md) before changing decoder behavior.
 2. Inspect `git status` inside `R:\src\ffmpeg-upstream`, `R:\src\mpv`, and `R:\mpv-ac4-repo` and preserve unrelated user changes.
-3. Build with `fast_rebuild_nvjpeg.ps1`, then run `run_all_tests.ps1` and `test_samples_nvjpeg.ps1`.
+3. Build with `fast_rebuild_nvjpeg.ps1`, then run `run_all_tests.ps1`, `test_samples_nvjpeg.ps1`, and `test_t15_differential.ps1`.
 4. For performance claims, repeat hidden A/B tests and report medians plus run spread.
-5. Keep source changes in `src/ffmpeg-upstream` and synchronize the patch/repository mirror with `update_nvjpeg_patch.ps1`.
+5. Keep source changes in `src/ffmpeg-upstream`, synchronize the patch/repository mirror with `update_nvjpeg_patch.ps1`, and keep `mpv-ac4-repo/src/` synced for any updated decoder files (e.g., `libdav2d.c`, `ac4_parser.c`).
 6. Rebuild, validate, and synchronize `MPV PLAYER AC-4/` with `make_release_zip.ps1`.
-7. For releases, sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create the version tag, build the Windows x64 archive with `make_release_zip.ps1`, upload `MPV-AC4-nvJPEG2000-Windows-<version>-x64.zip` to GitHub, and verify the release URL, asset name, and `nvapi-power=auto`.
+7. For releases, keep all release notes under `mpv-ac4-repo/docs/releases/` (keep the repo root clean), sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create or update the version tag, build the Windows x64 archive with `make_release_zip.ps1`, upload `MPV-AC4-nvJPEG2000-Windows-<version>-x64.zip` to GitHub, and verify the release URL, asset name, and `nvapi-power=auto`.
