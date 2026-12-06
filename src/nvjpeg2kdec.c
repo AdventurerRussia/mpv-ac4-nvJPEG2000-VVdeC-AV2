@@ -71,8 +71,8 @@ typedef struct NVJPEG2KStreamSignature {
     uint32_t height;
     uint32_t ncomp;
     uint16_t rsiz;
-    uint8_t  precision;
-    uint8_t  sgn;
+    uint8_t  precision[MAX_COMPONENTS];
+    uint8_t  sgn[MAX_COMPONENTS];
     uint8_t  sub_x[MAX_COMPONENTS];
     uint8_t  sub_y[MAX_COMPONENTS];
     uint8_t  bad_off;
@@ -237,8 +237,8 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
            a->height == b->height &&
            a->ncomp == b->ncomp &&
            a->rsiz == b->rsiz &&
-           a->precision == b->precision &&
-           a->sgn == b->sgn &&
+           !memcmp(a->precision, b->precision, sizeof(a->precision)) &&
+           !memcmp(a->sgn, b->sgn, sizeof(a->sgn)) &&
            !memcmp(a->sub_x, b->sub_x, sizeof(a->sub_x)) &&
            !memcmp(a->sub_y, b->sub_y, sizeof(a->sub_y)) &&
            a->bad_off == b->bad_off &&
@@ -933,7 +933,7 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
                         NVJPEG2KStreamSignature *sig)
 {
     const uint8_t *cs;
-    int cs_size, i;
+    int cs_size, i, siz_ncomp = 0;
     *rsiz = -1;
     *mct = -1;
     *bad_off = 0;
@@ -969,19 +969,20 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
             *rsiz = (cs[i + 2] << 8) | cs[i + 3];
             if (x0 || y0 || xt0 || yt0)
                 *bad_off = 1;
+            siz_ncomp = (cs[i + 36] << 8) | cs[i + 37];
             if (sig) {
                 sig->valid = 1;
                 sig->rsiz = (uint16_t)*rsiz;
                 sig->width = rb32(cs + i + 4);
                 sig->height = rb32(cs + i + 8);
-                sig->ncomp = (cs[i + 36] << 8) | cs[i + 37];
-                if (sig->ncomp > 0 && len >= 38 + 3) {
-                    uint8_t ssiz = cs[i + 38];
-                    int component_count = sig->ncomp < MAX_COMPONENTS ? (int)sig->ncomp : MAX_COMPONENTS;
-                    sig->precision = (ssiz & 0x7F) + 1;
-                    sig->sgn = (ssiz >> 7) & 1;
+                sig->ncomp = siz_ncomp;
+                if (siz_ncomp > 0 && len >= 38 + 3) {
+                    int component_count = siz_ncomp < MAX_COMPONENTS ? siz_ncomp : MAX_COMPONENTS;
                     if (len >= 38 + 3 * component_count) {
                         for (int c = 0; c < component_count; c++) {
+                            uint8_t ssiz = cs[i + 38 + 3 * c];
+                            sig->precision[c] = (ssiz & 0x7F) + 1;
+                            sig->sgn[c] = (ssiz >> 7) & 1;
                             sig->sub_x[c] = cs[i + 39 + 3 * c];
                             sig->sub_y[c] = cs[i + 40 + 3 * c];
                         }
@@ -991,10 +992,11 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
             }
         } else if (marker == 0x52 && len >= 7) {
             *mct = cs[i + 6];
-        } else if (marker == 0x54 && len >= 4) {
+        } else if (marker == 0x54) {
             /* NLT marker segment (ISO/IEC 15444-2 Annex A.4.10) */
-            /* If Cnlt is 1 byte, Tnlt is at cs[i+3]; if 2 bytes, at cs[i+4] */
-            if (cs[i + 2] == 3 || (len >= 5 && cs[i + 3] == 3) || (len >= 6 && cs[i + 4] == 3))
+            /* Cnlt is one byte for Csiz < 257 and two bytes otherwise. */
+            int t_offset = siz_ncomp > 256 ? 4 : 3;
+            if (len >= t_offset + 2 && cs[i + t_offset] == 3)
                 *has_nlt3 = 1;
             if (sig)
                 sig->has_nlt3 = (uint8_t)*has_nlt3;
@@ -1774,7 +1776,7 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     /* Apply DCP colorimetry before any early software fallback.  The GPU path
      * reaches set_color_metadata() later, but unsupported DCP streams can
      * leave through bad_off/NLT/other fallback branches first. */
-    if (sig.valid && sig.ncomp == 3 && sig.precision == 12 && cinema_rsiz(sig.rsiz)) {
+    if (sig.valid && sig.ncomp == 3 && sig.precision[0] == 12 && cinema_rsiz(sig.rsiz)) {
         avctx->profile = sig.rsiz & 0x3fff;
         set_dcp_color_metadata(avctx);
     }
@@ -1913,8 +1915,10 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     }
 
     prec = comp_info[0].precision;
-    sig.precision = (uint8_t)prec;
-    sig.sgn = comp_info[0].sgn;
+    for (uint32_t c = 0; c < MAX_COMPONENTS; c++) {
+        sig.precision[c] = c < ncomp ? (uint8_t)comp_info[c].precision : 0;
+        sig.sgn[c] = c < ncomp ? comp_info[c].sgn : 0;
+    }
 
     col = classify_color(avctx, jp2_cs, ncomp, prec, rsiz, mct);
     pix_fmt = select_pixel_format(ncomp, comp_info, col, plane_map);
@@ -1953,6 +1957,12 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
             ctx->neg_width = img_info.image_width;
             ctx->neg_height = img_info.image_height;
             ctx->neg_valid = (selected != AV_PIX_FMT_NONE);
+            if (selected == AV_PIX_FMT_NONE) {
+                av_log(avctx, AV_LOG_ERROR,
+                       "nvjpeg2k: format negotiation was explicitly rejected\n");
+                ret = AVERROR(EINVAL);
+                goto done;
+            }
         } else {
             selected = ctx->neg_selected;
         }
@@ -2207,6 +2217,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
 typedef struct NVJPEG2KContext {
     AVClass *av_class;
     int      gpu_device;
+    int      hw_pool_size;
     int      nvapi_pstate_mode;
     int      nvapi_restore;
 } NVJPEG2KContext;

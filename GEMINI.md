@@ -47,7 +47,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 
 ---
 
-## 4. Development & Audit Rules (T01–T27)
+## 4. Development & Audit Rules (T01–T29)
 When working on decoder tasks and audit items:
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
@@ -107,6 +107,8 @@ When working on decoder tasks and audit items:
   - `tests/test_t25_cuda_d3d11_interop.ps1` — hidden NVIDIA integration test for the native CUDA–D3D11 path; stages the rebuilt executable with the portable DLL set, saves `tests/results/cuda_d3d11_interop/latest.log`, and rejects DtoH/CPU-pack fallback or missing runtime evidence.
   - `tests/test_t26_d3d11va_fallback.ps1` — validates the ordered `nvdec,d3d11va` profile and a vendor-neutral D3D11VA H.264 playback path.
   - `tests/test_t27_mpvs_patch_chain.ps1` — applies all published mpv patches to a clean source worktree in release order and checks patch hygiene.
+  - `tests/test_t28_decoder_audit.c` — GPU-free regression tests for NLT marker positions, complete per-component sticky signatures, and explicit `AV_PIX_FMT_NONE` negotiation rejection.
+  - `tests/test_t29_nonwindows_options.ps1` — verifies that the non-Windows decoder context matches the shared option table.
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
     - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
     - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
