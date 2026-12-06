@@ -13,6 +13,9 @@
 - Added an explicit console status message for the active NVIDIA power mode.
 - Changed the FFmpeg decoder notice to a short, non-warning informational
   message: `Power profile: controlled by mpv`.
+- Fixed JPEG 2000 → other-codec transitions by waiting for the previous mpv
+  process to exit before applying the Adaptive profile in the replacement
+  process.
 - Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.
@@ -36,6 +39,12 @@
 - **nvJPEG2000**: `0.12.0.58`
 - **GPU used for validation**: NVIDIA GeForce RTX 4070 SUPER
 - **NVIDIA driver**: `621.47`
+
+### Power-mode transition verification
+
+- RTX 4070 SUPER telemetry during JPEG 2000 → H.264: `2895 MHz / P0` while
+  JPEG 2000 was active, then `210 MHz / P8` after the controlled restart.
+- Final DRS query: Adaptive (`mode=0`).
 
 The zero-copy result is specific to the tested CUDA path and hardware; it is
 not a universal performance guarantee for every driver, monitor or stream.

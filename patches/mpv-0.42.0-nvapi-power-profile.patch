@@ -74,8 +74,13 @@ index a4fb7e6..71a9996 100644
 +            ? (is_j2k ? MP_NVAPI_POWER_MAX_PERFORMANCE : MP_NVAPI_POWER_ADAPTIVE)
 +            : mpctx->opts->nvapi_power;
 +        bool changed = mp_nvapi_set_power_mode(mpctx->log, target);
-+        if (changed && target == MP_NVAPI_POWER_MAX_PERFORMANCE &&
-+            mpctx->files_played == 0 && mp_nvapi_restart_once(mpctx->log)) {
++        bool mode_switch_restart = changed &&
++            ((target == MP_NVAPI_POWER_MAX_PERFORMANCE && mpctx->files_played == 0) ||
++             (target == MP_NVAPI_POWER_ADAPTIVE && !is_j2k));
++        int playlist_pos = mpctx->playlist && mpctx->playlist->current
++            ? playlist_entry_to_index(mpctx->playlist, mpctx->playlist->current) : 0;
++        if (mode_switch_restart &&
++            mp_nvapi_restart_once(mpctx->log, target, playlist_pos)) {
 +            mpctx->stop_play = PT_QUIT;
 +            return 0;
 +        }
@@ -98,10 +103,12 @@ index 0000000..f771d6b
 +#include <windows.h>
 +#include <stdint.h>
 +#include <stdio.h>
++#include <stdlib.h>
 +#include <string.h>
 +#include <wchar.h>
 +
 +#include "common/msg.h"
++#include "common/playlist.h"
 +#include "player/nvapi_pstate.h"
 +
 +#define PSTATE_ID 0x1057EB71u
@@ -172,6 +179,20 @@ index 0000000..f771d6b
 +        return "Adaptive";
 +    default:
 +        return "mode";
++    }
++}
++
++static void nvapi_wait_for_parent(void)
++{
++    wchar_t value[32];
++    if (!GetEnvironmentVariableW(L"MPV_NVAPI_WAIT_PID", value, 32))
++        return;
++    SetEnvironmentVariableW(L"MPV_NVAPI_WAIT_PID", NULL);
++    DWORD pid = (DWORD)wcstoul(value, NULL, 10);
++    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
++    if (parent) {
++        WaitForSingleObject(parent, 10000);
++        CloseHandle(parent);
 +    }
 +}
 +
@@ -275,6 +296,7 @@ index 0000000..f771d6b
 +{
 +    if (mode < 0)
 +        return false;
++    nvapi_wait_for_parent();
 +    wchar_t exe[NVAPI_PATH_MAX];
 +    if (!GetModuleFileNameW(NULL, exe, NVAPI_PATH_MAX))
 +        return false;
@@ -309,19 +331,29 @@ index 0000000..f771d6b
 +    return true;
 +}
 +
-+bool mp_nvapi_restart_once(struct mp_log *log)
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos)
 +{
-+    wchar_t guard[2];
-+    if (GetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", guard, 2))
++    wchar_t guard[16];
++    wchar_t mode_guard[16];
++    _snwprintf(mode_guard, 16, L"%d", mode);
++    if (GetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED_MODE", guard, 16) &&
++        wcscmp(guard, mode_guard) == 0)
 +        return false;
 +    wchar_t command[32768];
 +    wcsncpy(command, GetCommandLineW(), 32767);
 +    command[32767] = 0;
-+    SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", L"1");
++    size_t len = wcslen(command);
++    if (playlist_pos >= 0 && len < 32700)
++        _snwprintf(command + len, 32768 - len, L" --playlist-start=%d", playlist_pos);
++    SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED_MODE", mode_guard);
++    wchar_t pid_guard[16];
++    _snwprintf(pid_guard, 16, L"%lu", GetCurrentProcessId());
++    SetEnvironmentVariableW(L"MPV_NVAPI_WAIT_PID", pid_guard);
 +    STARTUPINFOW si = { .cb = sizeof(si) };
 +    PROCESS_INFORMATION pi = {0};
 +    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-+        SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED", NULL);
++        SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED_MODE", NULL);
++        SetEnvironmentVariableW(L"MPV_NVAPI_WAIT_PID", NULL);
 +        mp_warn(log, "NVAPI restart request failed (error %lu)\n", GetLastError());
 +        return false;
 +    }
@@ -340,9 +372,9 @@ index 0000000..f771d6b
 +    return false;
 +}
 +
-+bool mp_nvapi_restart_once(struct mp_log *log)
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos)
 +{
-+    (void)log;
++    (void)log; (void)mode; (void)playlist_pos;
 +    return false;
 +}
 +
@@ -371,9 +403,9 @@ index 0000000..21bba84
 +// succeeds; callers may use that to decide whether a restart is needed.
 +bool mp_nvapi_set_power_mode(struct mp_log *log, int mode);
 +
-+// Start one replacement process with the same command line. The environment
-+// guard prevents a restart loop. Returns true only when CreateProcessW works.
-+bool mp_nvapi_restart_once(struct mp_log *log);
-
-
++// Start one replacement process at the requested playlist position. The
++// per-mode environment guard prevents restart loops while allowing a later
++// transition to a different power mode. Returns true only when CreateProcessW
++// works.
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos);
 
