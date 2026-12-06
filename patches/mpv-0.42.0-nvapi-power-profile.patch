@@ -163,6 +163,18 @@ index 0000000..f771d6b
 +    NvAPI_DRS_SetSetting_t set_setting;
 +} NvApiDrs;
 +
++static const char *nvapi_power_mode_name(int mode)
++{
++    switch (mode) {
++    case MP_NVAPI_POWER_MAX_PERFORMANCE:
++        return "High Performance";
++    case MP_NVAPI_POWER_ADAPTIVE:
++        return "Adaptive";
++    default:
++        return "mode";
++    }
++}
++
 +static void nvapi_close(NvApiDrs *n)
 +{
 +    if (n->destroy && n->session)
@@ -277,6 +289,8 @@ index 0000000..f771d6b
 +    s.version = sizeof(s) | (1u << 16);
 +    int st = n.get_setting(n.session, profile, PSTATE_ID, &s);
 +    if (st == NVAPI_OK && s.current.u32 == (uint32_t)mode) {
++        mp_info(log, "NVAPI power profile: %s active (mode %d)\n",
++                nvapi_power_mode_name(mode), mode);
 +        nvapi_close(&n);
 +        return false;
 +    }
@@ -289,7 +303,8 @@ index 0000000..f771d6b
 +        nvapi_close(&n);
 +        return false;
 +    }
-+    mp_info(log, "NVAPI power profile set to mode %d for this executable\n", mode);
++    mp_info(log, "NVAPI power profile: %s enabled (mode %d)\n",
++            nvapi_power_mode_name(mode), mode);
 +    nvapi_close(&n);
 +    return true;
 +}
