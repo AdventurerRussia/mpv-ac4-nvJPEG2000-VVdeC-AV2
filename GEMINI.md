@@ -124,7 +124,7 @@ When working on decoder tasks and audit items:
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
 - `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
-- `release_assets_1.9.6/` — current local staging directory for the Windows x64 release archive.
+- `release_assets_1.9.7/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
 - `docs/` — Release notes (`docs/releases/`), audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
