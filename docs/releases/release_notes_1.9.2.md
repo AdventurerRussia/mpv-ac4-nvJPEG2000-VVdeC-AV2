@@ -1,5 +1,3 @@
-# MPV-Andromeda v1.9.2
-
 ## v1.9.2 — CUDA Zero-Copy JPEG 2000 Output
 
 ### New Features
@@ -22,6 +20,16 @@
 - Canonical sample: `1998x1080`, `GBRP12LE`, 24 fps, approximately 157 Mb/s overall bitrate.
 - Integration command used `--vo=gpu-next --gpu-api=vulkan --gpu-context=winvk --hwdec=nvdec`.
 - No DtoH or CPU-pack counter output was observed on the confirmed CUDA zero-copy run.
+
+#### Performance (NVIDIA GeForce RTX 4070 SUPER)
+
+| Metric | System-memory output | CUDA zero-copy | Change |
+|---|---:|---:|---:|
+| Median FPS | 33.10 | 33.69 | +1.8% |
+| Median peak process RSS | 207.7 MB | 162.8 MB | -21.6% |
+| Active PCIe TX sample | 745–754 MB/s | 30–54 MB/s | approximately -93% |
+
+PCIe readings are device-wide `nvidia-smi dmon` telemetry, not process-specific.
 
 ### Patches Updated
 
