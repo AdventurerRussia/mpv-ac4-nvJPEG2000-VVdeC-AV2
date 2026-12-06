@@ -31,9 +31,11 @@ typedef struct nvjpeg2kDecodeState    *nvjpeg2kDecodeState_t;
 typedef struct nvjpeg2kStream         *nvjpeg2kStream_t;
 typedef struct nvjpeg2kDecodeParams   *nvjpeg2kDecodeParams_t;
 
+#ifndef CUDA_VERSION
 typedef unsigned long long CUdeviceptr;
 typedef int                CUresult;
 #define CUDA_SUCCESS 0
+#endif
 
 typedef enum {
     NVJPEG2K_STATUS_SUCCESS           = 0,
@@ -144,9 +146,11 @@ typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kStreamGetColorSpace)(
 typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kStreamGetComponentNLTInfo)(
     nvjpeg2kStream_t stream_handle, uint32_t component_id, nvjpeg2kNLTInfo_t *nlt_info);
 
+#ifndef CUDA_VERSION
 typedef int   CUdevice;
 typedef void *CUcontext;
 typedef void *CUstream;
+#endif
 
 typedef CUresult (*PFN_cuInit)(unsigned int Flags);
 typedef CUresult (*PFN_cuDeviceGet)(CUdevice *device, int ordinal);

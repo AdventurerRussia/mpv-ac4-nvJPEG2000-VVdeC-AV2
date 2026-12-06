@@ -26,9 +26,16 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
+#include "libavutil/hwcontext.h"
+#if CONFIG_CUDA
+#include "libavutil/hwcontext_cuda.h"
+#endif
 #include "avcodec.h"
 #include "codec_internal.h"
+#include "hwconfig.h"
 #include "decode.h"
+
+#include <inttypes.h>
 
 #ifdef _WIN32
 
@@ -82,6 +89,16 @@ typedef struct NVJPEG2KContext {
 
     CUdevice              cuda_dev;
     CUcontext             cuda_ctx;
+    int                   owns_cuda_ctx;
+    int                   hw_mode;
+    AVBufferRef           *hw_frames_ref;
+    enum AVPixelFormat     hw_sw_format;
+
+    /* Decoder-owned transfer counters, useful for proving the selected path. */
+    uint64_t              dtoh_calls;
+    uint64_t              dtoh_bytes;
+    uint64_t              pack_calls;
+    uint64_t              pack_bytes;
 
     nvjpeg2kHandle_t      handle;
     nvjpeg2kDecodeState_t decode_state;
@@ -106,6 +123,59 @@ typedef struct NVJPEG2KContext {
     int                   nvapi_restore;        /* 1 = restore previous mode on close */
     int                   nvapi_prev_exists;    /* setting was present before we changed it */
 } NVJPEG2KContext;
+
+static int nvjpeg2k_hw_sw_format(enum AVPixelFormat pix_fmt)
+{
+    /* Keep this mapping deliberately strict.  GBRP12LE is the only format
+     * currently proven to match the DCP target and CUDA frame layout. */
+    return pix_fmt == AV_PIX_FMT_GBRP12LE ? pix_fmt : AV_PIX_FMT_NONE;
+}
+
+static int nvjpeg2k_prepare_hw_frames(AVCodecContext *avctx,
+                                      NVJPEG2KContext *ctx,
+                                      enum AVPixelFormat sw_format,
+                                      int width, int height)
+{
+    AVBufferRef *frames_ref;
+    AVHWFramesContext *frames;
+    int ret;
+
+    if (!ctx->hw_mode || !avctx->hw_device_ctx)
+        return AVERROR(ENOSYS);
+
+    if (ctx->hw_frames_ref && ctx->hw_sw_format == sw_format) {
+        frames = (AVHWFramesContext *)ctx->hw_frames_ref->data;
+        if (frames->width == width && frames->height == height)
+            return 0;
+    }
+
+    frames_ref = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
+    if (!frames_ref)
+        return AVERROR(ENOMEM);
+
+    frames = (AVHWFramesContext *)frames_ref->data;
+    frames->format = AV_PIX_FMT_CUDA;
+    frames->sw_format = sw_format;
+    frames->width = width;
+    frames->height = height;
+    frames->initial_pool_size = 4;
+
+    ret = av_hwframe_ctx_init(frames_ref);
+    if (ret < 0) {
+        av_buffer_unref(&frames_ref);
+        return ret;
+    }
+
+    av_buffer_unref(&ctx->hw_frames_ref);
+    ctx->hw_frames_ref = frames_ref;
+    ctx->hw_sw_format = sw_format;
+    av_buffer_unref(&avctx->hw_frames_ctx);
+    avctx->hw_frames_ctx = av_buffer_ref(frames_ref);
+    if (!avctx->hw_frames_ctx)
+        return AVERROR(ENOMEM);
+
+    return 0;
+}
 
 static int load_sym(AVCodecContext *avctx, HMODULE dll,
                     const char *dll_name, const char *fn_name, void **out)
@@ -1557,10 +1627,43 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
                "nvjpeg2k: CUDA device %d is not available (%d)\n", ctx->gpu_device, (int)cr);
         return AVERROR_DECODER_NOT_FOUND;
     }
-    cr = ctx->fn.PrimaryCtxRetain(&ctx->cuda_ctx, ctx->cuda_dev);
-    if (cr != CUDA_SUCCESS || !ctx->cuda_ctx) {
-        av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuDevicePrimaryCtxRetain failed (%d)\n", (int)cr);
-        return AVERROR_EXTERNAL;
+#if CONFIG_CUDA
+    if (avctx->hw_device_ctx) {
+        AVHWDeviceContext *hwdev = (AVHWDeviceContext *)avctx->hw_device_ctx->data;
+        if (hwdev->type == AV_HWDEVICE_TYPE_CUDA) {
+            AVCUDADeviceContext *cudadev = (AVCUDADeviceContext *)hwdev->hwctx;
+            if (cudadev && cudadev->cuda_ctx) {
+                ctx->cuda_ctx = cudadev->cuda_ctx;
+                ctx->owns_cuda_ctx = 0;
+                ctx->hw_mode = 1;
+                av_log(avctx, AV_LOG_INFO,
+                       "nvjpeg2k: using CUDA context supplied by FFmpeg hw device\n");
+            }
+        }
+    }
+    if (!ctx->cuda_ctx && avctx->hw_frames_ctx) {
+        AVHWFramesContext *hwframes = (AVHWFramesContext *)avctx->hw_frames_ctx->data;
+        AVHWDeviceContext *hwdev = hwframes && hwframes->device_ref ?
+            (AVHWDeviceContext *)hwframes->device_ref->data : NULL;
+        if (hwdev && hwdev->type == AV_HWDEVICE_TYPE_CUDA) {
+            AVCUDADeviceContext *cudadev = (AVCUDADeviceContext *)hwdev->hwctx;
+            if (cudadev && cudadev->cuda_ctx) {
+                ctx->cuda_ctx = cudadev->cuda_ctx;
+                ctx->owns_cuda_ctx = 0;
+                ctx->hw_mode = 1;
+                av_log(avctx, AV_LOG_INFO,
+                       "nvjpeg2k: using CUDA context supplied by FFmpeg hw frames\n");
+            }
+        }
+    }
+#endif
+    if (!ctx->cuda_ctx) {
+        cr = ctx->fn.PrimaryCtxRetain(&ctx->cuda_ctx, ctx->cuda_dev);
+        if (cr != CUDA_SUCCESS || !ctx->cuda_ctx) {
+            av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuDevicePrimaryCtxRetain failed (%d)\n", (int)cr);
+            return AVERROR_EXTERNAL;
+        }
+        ctx->owns_cuda_ctx = 1;
     }
     switched = cuda_enter(avctx, ctx, &saved);
     if (switched < 0)
@@ -1609,6 +1712,7 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     size_t pitch_arr[MAX_COMPONENTS];
     int plane_map[MAX_COMPONENTS] = { 0, 1, 2, 3 };
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
+    int use_hw = 0;
     CUcontext saved = NULL;
     int rsiz = -1, mct = -1, bad_off = 0, has_nlt3 = 0, bpp, prec;
     uint32_t ncomp;
@@ -1722,6 +1826,11 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     if (ret < 0)
         goto done;
 
+    ret = ff_set_dimensions(avctx, (int)img_info.image_width,
+                            (int)img_info.image_height);
+    if (ret < 0)
+        goto done;
+
     if (ctx->fn.StreamGetComponentNLTInfo) {
         for (uint32_t c = 0; c < ncomp; c++) {
             nvjpeg2kNLTInfo_t nlt_info;
@@ -1766,14 +1875,55 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     if (ret < 0)
         goto done;
 
+    if (ctx->hw_mode && nvjpeg2k_hw_sw_format(pix_fmt) != AV_PIX_FMT_NONE) {
+        enum AVPixelFormat candidates[] = {
+            AV_PIX_FMT_CUDA, pix_fmt, AV_PIX_FMT_NONE
+        };
+        enum AVPixelFormat selected;
+
+        avctx->sw_pix_fmt = pix_fmt;
+        selected = ff_get_format(avctx, candidates);
+        av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: hw format negotiation selected %s\n",
+               av_get_pix_fmt_name(selected));
+        if (selected == AV_PIX_FMT_CUDA) {
+            ret = nvjpeg2k_prepare_hw_frames(avctx, ctx, pix_fmt,
+                                             img_info.image_width,
+                                             img_info.image_height);
+            if (ret < 0) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: CUDA frame setup failed, using system-memory fallback\n");
+                av_buffer_unref(&avctx->hw_frames_ctx);
+            } else {
+                use_hw = 1;
+                avctx->pix_fmt = AV_PIX_FMT_CUDA;
+                ret = av_hwframe_get_buffer(ctx->hw_frames_ref, frame, 0);
+                if (ret < 0) {
+                    av_log(avctx, AV_LOG_WARNING,
+                           "nvjpeg2k: CUDA frame allocation failed (%d)\n", ret);
+                    goto done;
+                }
+                av_log(avctx, AV_LOG_DEBUG,
+                       "nvjpeg2k: using CUDA frame planes for %ux%u\n",
+                       img_info.image_width, img_info.image_height);
+            }
+        }
+    }
+
     bpp = prec <= 8 ? 1 : 2;
-    ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp);
-    if (ret < 0)
-        goto done;
+    if (!use_hw) {
+        ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp);
+        if (ret < 0)
+            goto done;
+    }
 
     for (uint32_t c = 0; c < ncomp; c++) {
-        pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
-        pitch_arr[c] = ctx->dev_pitch[c];
+        if (use_hw) {
+            pixel_data[c] = frame->data[c];
+            pitch_arr[c] = frame->linesize[c];
+        } else {
+            pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
+            pitch_arr[c] = ctx->dev_pitch[c];
+        }
     }
     decoded_img.pixel_data = pixel_data;
     decoded_img.pitch_in_bytes = pitch_arr;
@@ -1796,13 +1946,17 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
-    for (uint32_t c = 0; c < ncomp; c++) {
-        size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
-        cr = ctx->fn.MemcpyDtoHAsync(ctx->host_buf[c], ctx->dev_buf[c], total, NULL);
-        if (cr != CUDA_SUCCESS) {
-            av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuMemcpyDtoHAsync failed (%d)\n", (int)cr);
-            ret = AVERROR_EXTERNAL;
-            goto done;
+    if (!use_hw) {
+        for (uint32_t c = 0; c < ncomp; c++) {
+            size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
+            cr = ctx->fn.MemcpyDtoHAsync(ctx->host_buf[c], ctx->dev_buf[c], total, NULL);
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuMemcpyDtoHAsync failed (%d)\n", (int)cr);
+                ret = AVERROR_EXTERNAL;
+                goto done;
+            }
+            ctx->dtoh_calls++;
+            ctx->dtoh_bytes += total;
         }
     }
     cr = ctx->fn.CtxSynchronize();
@@ -1812,15 +1966,26 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
-    ret = ff_set_dimensions(avctx, (int)img_info.image_width, (int)img_info.image_height);
-    if (ret < 0)
-        goto done;
-    avctx->pix_fmt = pix_fmt;
+    if (!use_hw)
+        avctx->pix_fmt = pix_fmt;
     avctx->bits_per_raw_sample = prec;
-    ret = ff_get_buffer(avctx, frame, 0);
-    if (ret < 0)
-        goto done;
-    ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp, comp_info, bpp, col, jp2_cs);
+    if (!use_hw) {
+        ret = ff_get_buffer(avctx, frame, 0);
+        if (ret < 0)
+            goto done;
+        ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
+                         comp_info, bpp, col, jp2_cs);
+        if (ret >= 0) {
+            ctx->pack_calls++;
+            for (uint32_t c = 0; c < ncomp; c++)
+                ctx->pack_bytes += (uint64_t)comp_info[c].component_width *
+                                   comp_info[c].component_height * bpp;
+        }
+    } else {
+        set_color_metadata(avctx, frame, av_pix_fmt_desc_get(pix_fmt),
+                           col, jp2_cs, ncomp);
+        ret = 0;
+    }
     if (ret == AVERROR_PATCHWELCOME) {
         av_frame_unref(frame);
         fallback = 1;
@@ -1869,7 +2034,16 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     int switched = -1;
     int in_context = 0;
 
+    if (ctx->dtoh_calls || ctx->pack_calls)
+        av_log(avctx, AV_LOG_INFO,
+               "nvjpeg2k: transfer counters: DtoH calls=%" PRIu64
+               " bytes=%" PRIu64 ", CPU pack calls=%" PRIu64
+               " bytes=%" PRIu64 "\n",
+               ctx->dtoh_calls, ctx->dtoh_bytes,
+               ctx->pack_calls, ctx->pack_bytes);
+
     avcodec_free_context(&ctx->sw);
+    av_buffer_unref(&ctx->hw_frames_ref);
 
     if (ctx->cuda_ctx) {
         switched = cuda_enter(avctx, ctx, &saved);
@@ -1914,10 +2088,12 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     /* Restore prior context only if we switched away from a different context */
     cuda_leave(ctx, saved, switched);
 
-    if (ctx->cuda_ctx && ctx->fn.PrimaryCtxRelease) {
+    if (ctx->cuda_ctx && ctx->owns_cuda_ctx && ctx->fn.PrimaryCtxRelease) {
         ctx->fn.PrimaryCtxRelease(ctx->cuda_dev);
         ctx->cuda_ctx = NULL;
     }
+    if (!ctx->owns_cuda_ctx)
+        ctx->cuda_ctx = NULL;
     if (ctx->nvcuda_dll) {
         FreeLibrary(ctx->nvcuda_dll);
         ctx->nvcuda_dll = NULL;
@@ -2007,15 +2183,31 @@ static const enum AVPixelFormat nvjpeg2k_pix_fmts[] = {
     AV_PIX_FMT_NONE
 };
 
+#if CONFIG_CUDA
+static const AVCodecHWConfigInternal *const nvjpeg2k_hw_configs[] = {
+    &(const AVCodecHWConfigInternal) {
+        .public = {
+            .pix_fmt     = AV_PIX_FMT_CUDA,
+            .methods     = AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX,
+            .device_type = AV_HWDEVICE_TYPE_CUDA,
+        },
+    },
+    NULL,
+};
+#endif
+
 const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     .p.name         = "jpeg2000_nvjpeg",
     CODEC_LONG_NAME("JPEG 2000 (NVIDIA GPU, nvJPEG2000)"),
     .p.type         = AVMEDIA_TYPE_VIDEO,
     .p.id           = AV_CODEC_ID_JPEG2000,
-    .p.capabilities = AV_CODEC_CAP_DR1,
+    .p.capabilities = 0,
     .p.priv_class   = &nvjpeg2k_class,
     .p.wrapper_name = "nvjpeg2k",
     CODEC_PIXFMTS_ARRAY(nvjpeg2k_pix_fmts),
+#if CONFIG_CUDA
+    .hw_configs     = nvjpeg2k_hw_configs,
+#endif
     .priv_data_size = sizeof(NVJPEG2KContext),
     .init           = nvjpeg2k_decode_init,
     .close          = nvjpeg2k_decode_close,
