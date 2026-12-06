@@ -8,6 +8,8 @@
   codecs select Adaptive.
 - Added an executable-owned DRS profile and a one-shot
   `MPV_NVAPI_RESTARTED` restart guard.
+- Fixed reuse of an existing NVAPI application registration, avoiding duplicate
+  registration failures (`NVAPI -167`) and ensuring `auto` can apply mode `1`.
 - Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.

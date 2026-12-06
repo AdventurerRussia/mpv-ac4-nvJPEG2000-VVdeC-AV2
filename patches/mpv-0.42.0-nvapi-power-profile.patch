@@ -224,6 +224,15 @@ index 0000000..f771d6b
 +{
 +    wchar_t name[NVAPI_PATH_MAX];
 +    _snwprintf(name, NVAPI_PATH_MAX, L"mpv NVIDIA JPEG2000 - %ls", wcsrchr(exe, L'/') ? wcsrchr(exe, L'/') + 1 : exe);
++    // Reuse any existing application registration first. NVAPI rejects a
++    // duplicate registration even when it belongs to another profile.
++    NVDRS_APPLICATION existing = {0};
++    void *existing_profile = NULL;
++    existing.version = sizeof(existing) | (4u << 16);
++    if (n->find_app(n->session, exe, &existing_profile, &existing) == NVAPI_OK) {
++        *profile = existing_profile;
++        return 0;
++    }
 +    NVDRS_PROFILE p = {0};
 +    p.version = sizeof(p) | (1u << 16);
 +    wcsncpy(p.profileName, name, 2047);
@@ -234,12 +243,14 @@ index 0000000..f771d6b
 +    } else {
 +        // Only use an application entry when it points to our named profile.
 +        // This prevents changing an unrelated user-created profile for mpv.
-+        NVDRS_APPLICATION existing = {0};
-+        void *existing_profile = NULL;
-+        existing.version = sizeof(existing) | (4u << 16);
-+        if (n->find_app(n->session, exe, &existing_profile, &existing) == NVAPI_OK &&
-+            existing_profile == *profile)
++        int app_status = n->find_app(n->session, exe, &existing_profile, &existing);
++        if (app_status == NVAPI_OK) {
++            // The executable may already be registered by an earlier helper
++            // or release of mpv. Reuse that profile instead of attempting a
++            // duplicate application entry (NVAPI error -167).
++            *profile = existing_profile;
 +            return 0;
++        }
 +    }
 +    NVDRS_APPLICATION app = {0};
 +    app.version = sizeof(app) | (4u << 16);
