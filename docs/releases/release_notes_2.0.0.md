@@ -31,6 +31,7 @@
 - T28/T29 focused audit regressions: passed.
 - Release archive: `MPV-AC4-nvJPEG2000-Windows-2.0.0-x64.zip`, standard ZIP/Deflate, `80,402,021` bytes; `7z t` passed.
 - Portable archive validation: 56 DLLs, no `.lua` files, empty placeholder directories/configs preserved, and automatic NVIDIA/AMD `mpv.conf` profile verified.
+- Portable `mpv/mpv.conf` explicitly contains `nvapi-power=auto`.
 - No performance claims are made by this release without new benchmark measurements.
 
 ### Patches Updated
