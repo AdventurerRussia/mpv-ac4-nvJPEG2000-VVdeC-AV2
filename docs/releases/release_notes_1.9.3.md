@@ -11,6 +11,8 @@
 - Fixed reuse of an existing NVAPI application registration, avoiding duplicate
   registration failures (`NVAPI -167`) and ensuring `auto` can apply mode `1`.
 - Added an explicit console status message for the active NVIDIA power mode.
+- Changed the FFmpeg decoder notice to a short, non-warning informational
+  message: `Power profile: controlled by mpv`.
 - Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.

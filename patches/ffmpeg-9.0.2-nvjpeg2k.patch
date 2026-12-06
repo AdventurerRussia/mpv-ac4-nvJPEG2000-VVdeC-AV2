@@ -852,8 +852,8 @@ index 00000000..9fb99b25
 +    char exe8[512];
 +
 +    if (mode < 0) {
-+        av_log(avctx, AV_LOG_WARNING,
-+               "nvjpeg2k: " NVAPI_PREFIX_WARN "NVIDIA Power Mode: Skipped (disabled via nvapi_pstate=-1)\n");
++        av_log(avctx, AV_LOG_INFO,
++               "nvjpeg2k: Power profile: controlled by mpv\n");
 +        return;
 +    }
 +
