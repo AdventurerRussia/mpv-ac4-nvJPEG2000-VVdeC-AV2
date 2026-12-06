@@ -12,21 +12,35 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 ## 2. Environment & Virtual Drive Setup
 - **Subst Drive `R:\`**: All build scripts, include paths, and tests assume the project root is mounted as drive `R:\`.
   - Mount command: `subst R: "C:\Users\overe\Desktop\mpv ac-4"` (or run `mount-subst.bat`).
-  - If a shell restarts and `R:\` is missing, re-run `subst R: "C:\Users\overe\Desktop\mpv ac-4"`.
+  - If a shell restarts and `R:\` is missing, re-run `subst R: "C:\Users\overe\Desktop\mpv ac-4"` (or run scripts that dot-source `R:\agent\env.ps1`).
+  - **Path-space & Windows loader gotchas**:
+    - Always build and run from `R:\` (or `/r/` in MSYS2). The physical path `C:\Users\overe\Desktop\mpv ac-4` contains a space, which breaks `windres` and some build steps.
+    - **Always** invoke MSYS2/GCC/Make/Ninja through `R:\agent\msys.ps1` instead of calling `R:\msys64\usr\bin\bash.exe` or `gcc` directly. `msys.ps1` sources `agent/env.ps1` (mounts `R:\`, sets `TEMP/TMP=R:\tmp`, `HOME=/r/home`, `XDG_CACHE_HOME=/r/cache`) and temporarily stages GCC/UCRT runtime DLLs beside `cc1.exe` and `x86_64-w64-mingw32/bin` so Windows child-process loading succeeds without touching the player distribution.
+    - For compiled C tests that link against FFmpeg DLLs (e.g. `test_t12_pixfmt.exe`), run via `R:\agent\run_all_tests.ps1` — it stages the test `.exe` beside `R:\install\bin\*.dll` in a temporary directory so Windows never fails DLL lookup from `PATH`.
 - **Toolchain (MSYS2 UCRT64)**:
-  - Toolchain root: `R:\msys64` (GCC 16, Ninja, CMake, Python).
+  - Toolchain root: `R:\msys64` (GCC `16.2.0`, Ninja `1.13.2`, CMake `4.4.5`, MSYS Python `3.14.10`).
+  - **GitHub CLI (`gh`)**: Not installed. Git pushes use Git Credential Manager;
+    GitHub Releases are created through the GitHub API using the stored credential.
+  - **Git repositories**: `R:\` itself is **not** a git repo. The git repos are `R:\src\ffmpeg-upstream\`, `R:\src\mpv\`, and `R:\mpv-ac4-repo\`.
   - To execute build commands in the MSYS2 UCRT64 environment from PowerShell/cmd, use:
-    `powershell -ExecutionPolicy Bypass -File R:\agent\msys.ps1 "<command>"`
-    *(Example: `powershell -ExecutionPolicy Bypass -File R:\agent\msys.ps1 "gcc --version"`)*.
+    `powershell -ExecutionPolicy Bypass -File R:\agent\msys.ps1 '<command>'`
+    *(Use single quotes in PowerShell when passing `$(nproc)` or `$var` so PowerShell does not expand them before bash sees them, e.g. `'cd /r/src/ffmpeg-upstream && make -j$(nproc)'`)*.
 
 ---
 
 ## 3. Core Source Locations & Workflow
 - **Active decoder source**: `R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c` and `R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_loader.h`.
-- **Repository mirror**: `R:\mpv-ac4-repo\` (push changes here to publish to GitHub).
-- **Fast Build Cycle**:
+- **mpv source & build**: `R:\src\mpv\` (patched with `patches/mpv-0.42.0-*.patch`), built into `R:\mpv-build-cuda-short\mpv.exe` via `powershell -ExecutionPolicy Bypass -File R:\agent\msys.ps1 'ninja -C /r/mpv-build-cuda-short'`.
+- **Full FFmpeg rebuild** (when editing files beyond `nvjpeg2kdec.c`, e.g. `hwcontext_cuda.c`, `ac4dec.c`, `libvvdec.c`, `libdav2d.c`): `powershell -ExecutionPolicy Bypass -File R:\agent\msys.ps1 'cd /r/src/ffmpeg-upstream && make -j$(nproc) && make install'`.
+- **Repository mirror**: `R:\mpv-ac4-repo\` (push changes here to publish to
+  `https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2`).
+- **Installed nvJPEG2000 SDK headers** (for verifying structs/prototypes): `C:\Program Files\NVIDIA nvJPEG2K\v0.12\include\nvjpeg2k.h`.
+- Python 3.13 used by NVAPI/read-only helpers: `C:\Users\overe\.local\bin\python3.13.exe`.
+- Verified host tools: GCC `16.2.0`, Ninja `1.13.2`, CMake `4.4.5`, Nsight
+  Systems `2025.4.1.0`, and PresentMon `1.9.12728.0`.
+- **Fast Build Cycle (`nvjpeg2kdec.c`)**:
   1. Edit `R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c`.
-  2. Run `powershell -ExecutionPolicy Bypass -File R:\agent\fast_rebuild_nvjpeg.ps1` (~15s incremental compile & deploy).
+  2. Run `powershell -ExecutionPolicy Bypass -File R:\agent\fast_rebuild_nvjpeg.ps1` (~15s incremental compile & deploy to `R:\install\bin\` and `R:\MPV PLAYER AC-4\`; note it sets `+h` hidden attribute on `MPV PLAYER AC-4\avcodec-63.dll`, so use `Get-ChildItem -Force`).
   3. Run tests with `powershell -ExecutionPolicy Bypass -File R:\agent\run_all_tests.ps1`.
   4. Verify sample media with `powershell -ExecutionPolicy Bypass -File R:\agent\test_samples_nvjpeg.ps1`.
   5. Sync patch and commit: `powershell -ExecutionPolicy Bypass -File R:\agent\update_nvjpeg_patch.ps1`.
@@ -51,6 +65,14 @@ When working on decoder tasks and audit items:
 ## 5. Release Notes & Changelogs
 - All release notes, changelogs, GitHub release descriptions, and lists of changes MUST ALWAYS be written in English.
 - While direct conversation with the user may be in Russian (or the user's language), all release documentation, `release_notes_*.md` files, and GitHub releases must strictly use English.
+- **Release Notes Style (established in `v1.7.0` / `MPV-Andromeda`)**:
+  - **Title & Header**: GitHub release title `MPV-Andromeda v<version>`; body starts with `## v<version> — <Short Summary Title>`.
+  - **Tone**: Concise, factual, technical English; use backticks for code identifiers, flags, DLLs, and patch paths. Never fabricate or estimate benchmark numbers.
+  - **Sections**:
+    1. `### New Features` / `### Bug Fixes` / `### Improvements` — grouped by component using `#### <Feature / Component>` subheadings with concise bullet points (what changed, runtime/fallback behavior, CLI flags, bundled DLLs).
+    2. `#### Performance (<CPU/GPU model>)` or `#### Verification` (when applicable) — Markdown table with measured `before → after` metrics and multipliers (`×`).
+    3. `### Patches added to repository` (or `### Patches Updated`) — bullet list in `` - `patches/<file>.patch` — <short description> `` format.
+    4. `### Component Versions` — bullet list in `- **<Component>**: <version>` format (e.g., `mpv`, `FFmpeg`, `libplacebo`, `libass`, and custom decoders).
 
 ---
 
@@ -62,17 +84,19 @@ When working on decoder tasks and audit items:
 - All player distribution files must be placed inside this `MPV-AC4-nvJPEG2000-Windows-x64/` folder.
 - The player distribution must be clean: strictly no user scripts (`.lua`) or temporary files.
 - Placeholders for user storage MUST be included as empty directories: `fonts/`, `mpv/`, `scripts/`, `script-opts/`, `shaders/`.
-- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf`, `mpv.conf`, `input.conf`.
+- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested CUDA/Vulkan zero-copy defaults for JPEG 2000.
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - `yt-dlp.exe` must always be checked and updated to the latest available upstream version (`yt-dlp -U`) before packaging.
 - Temporary build or decoder directories like `DECODIR` must never be included.
-- Package via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_release_zip.ps1 -Version <version>`.
+- Package Windows x64 archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_release_zip.ps1 -Version <version>` (outputs to `R:\release_assets_<version>\` using `mpv-build-cuda-short\mpv.exe`, `install\bin\` FFmpeg/decoder DLLs, and `R:\MPV PLAYER AC-4` base assets, and synchronizes `R:\MPV PLAYER AC-4` with the clean release).
+- Package source archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_source_zip.ps1 -Version <version>` (verifies `src/`, `patches/`, and `GEMINI.md` match `mpv-ac4-repo` and `mpv-ac4-repo` is clean, then runs `git archive` to `R:\release_assets_<version>\`).
 
 ---
 
 ## 7. Project Structure & Directory Layout
 - `src/` — Source code for decoders and loaders (`nvjpeg2kdec.c`, `nvjpeg2k_loader.h`, `ac4dec.c`, `ac4_parser.c`, `libvvdec.c`).
-- `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`, `test_t02_jp2box.c`, `test_t08_pitch_dtoh.c`, `test_t13_pitch.c`, etc.).
+- `tests/` — Automated unit tests, mock suites, and decoder audit tests (`test_t01_comprehensive.c`–`test_t13_pitch.c`; `test_t07_sticky.c` includes SIZ subsampling parser tests `7-16`/`7-17`; `test_t12_pixfmt.c` includes e2e `jpeg2000_nvjpeg` `YA8` SW fallback test `12-15` against `avcodec-63.dll`).
+  - `tests/test_t14_zero_copy.ps1` — hardware integration test for the deployed FFmpeg CUDA path; confirms the supplied CUDA context, CUDA hardware frames, `GBRP12LE`, and byte-exact plane parity against system-memory output.
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
     - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
     - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
@@ -90,20 +114,62 @@ When working on decoder tasks and audit items:
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
   - `agent/update_nvjpeg_patch.ps1` — Synchronizes `src/` and updates the standalone patch file.
-  - `agent/make_release_zip.ps1` — Builds clean release archive according to release rules (auto-updates `yt-dlp`).
+  - `agent/make_release_zip.ps1` — Builds clean Windows x64 release archive and synchronizes `MPV PLAYER AC-4/` (auto-updates `yt-dlp`).
+  - `agent/make_source_zip.ps1` — Verifies `mpv-ac4-repo` sync/cleanliness and builds `MPV-AC4-nvJPEG2000-Source-<version>.zip`.
   - `agent/msys.ps1` — Runner for commands inside the MSYS2 UCRT64 toolchain environment.
 - `MPV PLAYER AC-4/` — Ready-to-run portable distribution of mpv with nvJPEG2000, AC-4, VVdeC, and AV2 (`libdav2d`).
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
-- `releases_archive/` — Historical release archives and zip packages.
-- `docs/releases/` — Historical release notes and reports.
+- `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
+- `release_assets_1.9.4/` — current local staging directory for the source and Windows x64 release archives.
+- `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
+- `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
+- `docs/` — Release notes (`docs/releases/`) and audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`).
 - `install/` — Built FFmpeg prefix binaries and libraries.
-- `mpv-build/` — mpv build artifacts and ninja targets.
+- `mpv-build/`, `mpv-build-cuda/` — older mpv build trees.
+- `mpv-build-cuda-short/` — current active full mpv build directory; the
+  short path avoids `windres` failures caused by spaces in the source path.
+- `tests/results/nvjpeg2k_gpu_power/mpv-1.9.2-candidate/` — isolated runtime for NVAPI/player drop tests. Destructive or first-launch NVAPI profile tests must use an isolated copy in a random directory rather than `MPV PLAYER AC-4/`.
 
 ---
 
 ## 8. NVAPI Power Profile & Playback Testing Notes
-- **Default Power/Playback Test Sample**: Always use `R:\samples\jpeg2000\test_12bit_1min_144mbps.mkv` (`1998×1080`, `gbrp12le`, 24 fps, ~157 Mbps) for GPU power-mode and playback drop tests. Avoid using `test_4k_30s.mkv` for VO/power-profile tests, as 4K `gbrp` upload saturates `VO: [gpu-next]` under `--no-config` and causes VO drops unrelated to `jpeg2000_nvjpeg`.
-- **NVAPI DRS Profile Behavior**: `nvjpeg2kdec.c` binds `"FFmpeg nvjpeg2k - <exe>"` (`0x1057EB71 = 1`, *Prefer maximum performance*) by **executable basename** (e.g., `mpv.exe`), so moving/renaming the player folder preserves the profile from the first launch. Note that in `mpv`, `vo/gpu-next/d3d11` creates the D3D11 device before `nvjpeg2k` decoder init runs NVAPI; for a brand-new exe name without an existing profile, the profile is written after D3D11 init.
-- **Measuring Player Drops**: `mpv --log-file` does not record status-line drop counts. Verify `decoder-frame-drop-count` (`(decoder)` in `stats.lua`) and `frame-drop-count` (`(output)` in `stats.lua`) via a Lua timer script during playback, and/or `PresentMon` (requires Administrator privileges or `Performance Log Users` group for ETW). Use `--idle=no` when running `mpv.exe` from scripts so it exits after `--end=N`.
+- **Default Power/Playback Test Sample**: Always use `R:\samples\jpeg2000\test_12bit_1min_144mbps.mkv` (`1998×1080`, `gbrp12le`, 24 fps, ~157 Mbps) for GPU power-mode, zero-copy A/B, and playback drop tests. Avoid `test_4k_30s.mkv` for VO/power-profile tests, as 4K `gbrp` upload saturates `VO: [gpu-next]` under `--no-config` and causes VO drops unrelated to `jpeg2000_nvjpeg`.
+- **NVAPI DRS ownership**: FFmpeg's `nvjpeg2kdec.c` default is `nvapi_pstate=-1`, so standalone FFmpeg does not change a persistent profile. mpv owns a separate profile through `--nvapi-power=off|auto|max`; `auto` maps JPEG 2000 to mode 1 (*Prefer maximum performance*) and other codecs to mode 0 (*Adaptive*), associated with the normalized executable path and guarded by `MPV_NVAPI_RESTARTED`.
+- **First-launch isolation**: For a fresh NVAPI profile test, copy the runtime to a random directory and rename the executable too (a random folder alone is insufficient).
+- **Hidden Player & Decoder Tests**:
+  - Always run test binaries hidden via PowerShell `Start-Process -WindowStyle Hidden -PassThru`; never rely on a visible mpv window.
+  - Set `PATH` to include `R:\install\bin`, `R:\mpv-build-cuda-short`, and `R:\msys64\ucrt64\bin` before running locally built binaries (missing MinGW DLLs cause `0xC0000135`).
+  - Decoder/NVAPI check: `--vo=null --end=10 --keep-open=no --idle=no`.
+  - Real presentation drop check (`--vo=null` cannot prove presentation drops): `--vo=gpu-next --gpu-api=d3d11 --window-minimized=yes --osc=no --end=10 --keep-open=no --idle=no`, capturing `frame-drop-count` and `decoder-frame-drop-count` via `--term-status-msg` or a Lua timer (`mpv --log-file` does not log status-line drop counts; `PresentMon_x64.exe` requires Admin or `Performance Log Users` for ETW).
+  - Decoder-only A/B benchmark commands (compare identical frame counts, report medians/spread, and note that `nvidia-smi dmon -s t` PCIe telemetry is device-wide, not per-process):
+    - System-memory: `ffmpeg.exe -hide_banner -loglevel error -nostats -c:v jpeg2000_nvjpeg -i R:\samples\jpeg2000\test_12bit_1min_144mbps.mkv -frames:v 240 -an -f null -`
+    - CUDA zero-copy: add `-hwaccel cuda -hwaccel_output_format cuda` before `-c:v`.
 - **Incremental Rebuild Timestamp Gotcha**: When replacing `nvjpeg2kdec.c` with a file that has an older `LastWriteTime` than `nvjpeg2kdec.o`, update its timestamp (`touch`) before running `fast_rebuild_nvjpeg.ps1` so `make` recompiles `nvjpeg2kdec.o`.
+
+## 9. Zero-Copy Architecture Notes
+- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes `GBRP12LE` frames directly into a CUDA `AVHWFramesContext`, falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
+- `GBRP12LE` is registered in `libavutil/hwcontext_cuda.c` / `hwcontext_cuda.h`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
+- Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
+- Do not add `AV_CODEC_CAP_DR1` back: direct `AVHWFramesContext` allocation is intentional.
+
+## 10. Tool Paths
+- `ffmpeg.exe`: `R:\install\bin\ffmpeg.exe`
+- `mpv.exe`: `R:\mpv-build-cuda-short\mpv.exe` (or `R:\tests\results\nvjpeg2k_gpu_power\mpv-1.9.2-candidate\mpv-j2k-candidate.exe` for isolated candidate tests)
+- Nsight Systems (`2025.4.1.0`): `C:\Program Files\NVIDIA Corporation\Nsight Compute 2025.4.1\host\target-windows-x64\nsys.exe`
+- PresentMon (`1.9.12728.0`): `C:\Program Files\NVIDIA Corporation\FrameViewSDK\bin\PresentMon_x64.exe`
+
+## 11. Release Archive Configuration and DLL Policy
+- The clean archive config is generated inline by `agent/make_release_zip.ps1`; `R:\MPV PLAYER AC-4` is automatically synchronized with that clean payload whenever `make_release_zip.ps1` runs.
+- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec`, `hwdec-codecs=jpeg2000`, `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=winvk`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`).
+- Required MinGW/runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`, `libz-1.dll`, etc., resolved by `objdump.exe` in `make_release_zip.ps1`) must stay bundled for clean Windows machines.
+- Packaging validation must verify: no `.lua` files, `libvvdec.dll` present, empty config placeholders preserved, and required `mpv.conf` keys present.
+
+## 12. Continuation Checklist for Another AI
+1. Read this file and [jpeg2000_decoder_audit_followup_2026-12-06.md](file:///R:/docs/jpeg2000_decoder_audit_followup_2026-12-06.md) before changing decoder behavior.
+2. Inspect `git status` inside `R:\src\ffmpeg-upstream`, `R:\src\mpv`, and `R:\mpv-ac4-repo` and preserve unrelated user changes.
+3. Build with `fast_rebuild_nvjpeg.ps1`, then run `run_all_tests.ps1` and `test_samples_nvjpeg.ps1`.
+4. For performance claims, repeat hidden A/B tests and report medians plus run spread.
+5. Keep source changes in `src/ffmpeg-upstream` and synchronize the patch/repository mirror with `update_nvjpeg_patch.ps1`.
+6. Rebuild, validate, and synchronize `MPV PLAYER AC-4/` with `make_release_zip.ps1`.
+7. For releases, sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create the version tag, build both archives with `make_source_zip.ps1` and `make_release_zip.ps1`, upload both assets to GitHub, and verify the release URL, asset names, and `nvapi-power=auto`.
