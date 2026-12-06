@@ -314,6 +314,7 @@ index 00000000..f1869ff1
 +    int all_layers;
 +    int draining_started;
 +    int64_t last_pts;
++    int64_t last_duration;
 +} Libdav2dContext;
 +
 +static const enum AVPixelFormat pix_fmt[][3] = {
@@ -545,8 +546,9 @@ index 00000000..f1869ff1
 +
 +    c->delay = res > 1 ? res : 0;
 +
-+    dav2d->last_pts = AV_NOPTS_VALUE;
 +    dav2d->dovi.logctx = c;
++    dav2d->last_pts = AV_NOPTS_VALUE;
++    dav2d->last_duration = 1;
 +    dav2d->dovi.cfg.dv_profile = 10;
 +    sd = ff_get_coded_side_data(c, AV_PKT_DATA_DOVI_CONF);
 +    if (sd && sd->size >= sizeof(dav2d->dovi.cfg))
@@ -562,6 +564,7 @@ index 00000000..f1869ff1
 +    dav2d_flush(dav2d->c);
 +    dav2d->draining_started = 0;
 +    dav2d->last_pts = AV_NOPTS_VALUE;
++    dav2d->last_duration = 1;
 +}
 +
 +static void libdav2d_data_free(const uint8_t *data, void *opaque)
@@ -737,15 +740,22 @@ index 00000000..f1869ff1
 +        res = ff_decode_frame_props_from_pkt(c, frame, pkt);
 +        if (res < 0)
 +            goto fail;
-+        if (frame->pts != AV_NOPTS_VALUE) {
-+            if (dav2d->last_pts != AV_NOPTS_VALUE && frame->pts <= dav2d->last_pts) {
-+                frame->pts = AV_NOPTS_VALUE;
-+                frame->pkt_dts = AV_NOPTS_VALUE;
-+            } else {
-+                dav2d->last_pts = frame->pts;
-+                frame->pkt_dts = pkt->pts;
-+            }
++        // Match the timestamp and packet metadata to the input packet. Some
++        // AV2 streams carry packet timestamps in coding order, while dav2d
++        // returns pictures in display order. Keep timestamps monotonic for
++        // the decoded frame stream when the packet timestamp is repeated or
++        // missing, instead of returning AV_NOPTS_VALUE to the caller.
++        if (frame->pts == AV_NOPTS_VALUE ||
++            (dav2d->last_pts != AV_NOPTS_VALUE && frame->pts <= dav2d->last_pts)) {
++            int64_t step = frame->duration > 0 ? frame->duration : dav2d->last_duration;
++            if (step <= 0)
++                step = 1;
++            frame->pts = dav2d->last_pts == AV_NOPTS_VALUE ? 0 : dav2d->last_pts + step;
 +        }
++        dav2d->last_pts = frame->pts;
++        if (frame->duration > 0)
++            dav2d->last_duration = frame->duration;
++        frame->pkt_dts = frame->pts;
 +    }
 +
 +    if (p->frame_hdr->frame_type == DAV2D_FRAME_TYPE_KEY)
