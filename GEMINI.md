@@ -88,8 +88,7 @@ When working on decoder tasks and audit items:
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - `yt-dlp.exe` must always be checked and updated to the latest available upstream version (`yt-dlp -U`) before packaging.
 - Temporary build or decoder directories like `DECODIR` must never be included.
-- Package Windows x64 archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_release_zip.ps1 -Version <version>` (outputs to `R:\release_assets_<version>\` using `mpv-build-cuda-short\mpv.exe`, `install\bin\` FFmpeg/decoder DLLs, and `R:\MPV PLAYER AC-4` base assets, and synchronizes `R:\MPV PLAYER AC-4` with the clean release).
-- Package source archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_source_zip.ps1 -Version <version>` (verifies `src/`, `patches/`, and `GEMINI.md` match `mpv-ac4-repo` and `mpv-ac4-repo` is clean, then runs `git archive` to `R:\release_assets_<version>\`).
+- Package Windows x64 archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_release_zip.ps1 -Version <version>` (outputs to `R:\release_assets_<version>\` using `mpv-build-cuda-short\mpv.exe`, `install\bin\` FFmpeg/decoder DLLs, and `R:\MPV PLAYER AC-4` base assets, and synchronizes `R:\MPV PLAYER AC-4` with the clean release). Do **not** build or upload a separate `MPV-AC4-nvJPEG2000-Source-*.zip` asset (GitHub auto-generates source archives from the release tag).
 
 ---
 
@@ -115,13 +114,12 @@ When working on decoder tasks and audit items:
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
   - `agent/update_nvjpeg_patch.ps1` — Synchronizes `src/` and updates the standalone patch file.
   - `agent/make_release_zip.ps1` — Builds clean Windows x64 release archive and synchronizes `MPV PLAYER AC-4/` (auto-updates `yt-dlp`).
-  - `agent/make_source_zip.ps1` — Verifies `mpv-ac4-repo` sync/cleanliness and builds `MPV-AC4-nvJPEG2000-Source-<version>.zip`.
   - `agent/msys.ps1` — Runner for commands inside the MSYS2 UCRT64 toolchain environment.
 - `MPV PLAYER AC-4/` — Ready-to-run portable distribution of mpv with nvJPEG2000, AC-4, VVdeC, and AV2 (`libdav2d`).
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
 - `patches/` — Standalone patch files for FFmpeg and mpv.
 - `releases_archive/` — Historical release archives and zip packages (keep root `R:\` free of old `.zip` files).
-- `release_assets_1.9.4/` — current local staging directory for the source and Windows x64 release archives.
+- `release_assets_1.9.4/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
 - `docs/` — Release notes (`docs/releases/`) and audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`).
@@ -172,4 +170,4 @@ When working on decoder tasks and audit items:
 4. For performance claims, repeat hidden A/B tests and report medians plus run spread.
 5. Keep source changes in `src/ffmpeg-upstream` and synchronize the patch/repository mirror with `update_nvjpeg_patch.ps1`.
 6. Rebuild, validate, and synchronize `MPV PLAYER AC-4/` with `make_release_zip.ps1`.
-7. For releases, sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create the version tag, build both archives with `make_source_zip.ps1` and `make_release_zip.ps1`, upload both assets to GitHub, and verify the release URL, asset names, and `nvapi-power=auto`.
+7. For releases, sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create the version tag, build the Windows x64 archive with `make_release_zip.ps1`, upload `MPV-AC4-nvJPEG2000-Windows-<version>-x64.zip` to GitHub, and verify the release URL, asset name, and `nvapi-power=auto`.
