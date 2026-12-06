@@ -16,6 +16,8 @@
 - Fixed JPEG 2000 → other-codec transitions by waiting for the previous mpv
   process to exit before applying the Adaptive profile in the replacement
   process.
+- Fixed automatic restart after drag-and-drop so mpv reopens the currently
+  dropped file instead of the original command-line file.
 - Changed the FFmpeg nvJPEG2000 decoder default to `nvapi_pstate=-1`, so a
   standalone FFmpeg process does not implicitly modify the persistent NVIDIA
   profile.

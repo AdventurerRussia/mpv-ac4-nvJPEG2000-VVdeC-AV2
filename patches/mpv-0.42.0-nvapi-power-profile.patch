@@ -77,10 +77,8 @@ index a4fb7e6..71a9996 100644
 +        bool mode_switch_restart = changed &&
 +            ((target == MP_NVAPI_POWER_MAX_PERFORMANCE && mpctx->files_played == 0) ||
 +             (target == MP_NVAPI_POWER_ADAPTIVE && !is_j2k));
-+        int playlist_pos = mpctx->playlist && mpctx->playlist->current
-+            ? playlist_entry_to_index(mpctx->playlist, mpctx->playlist->current) : 0;
 +        if (mode_switch_restart &&
-+            mp_nvapi_restart_once(mpctx->log, target, playlist_pos)) {
++            mp_nvapi_restart_once(mpctx->log, target, mpctx->filename)) {
 +            mpctx->stop_play = PT_QUIT;
 +            return 0;
 +        }
@@ -331,7 +329,7 @@ index 0000000..f771d6b
 +    return true;
 +}
 +
-+bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos)
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, const char *current_file)
 +{
 +    wchar_t guard[16];
 +    wchar_t mode_guard[16];
@@ -340,11 +338,17 @@ index 0000000..f771d6b
 +        wcscmp(guard, mode_guard) == 0)
 +        return false;
 +    wchar_t command[32768];
-+    wcsncpy(command, GetCommandLineW(), 32767);
-+    command[32767] = 0;
-+    size_t len = wcslen(command);
-+    if (playlist_pos >= 0 && len < 32700)
-+        _snwprintf(command + len, 32768 - len, L" --playlist-start=%d", playlist_pos);
++    wchar_t exe[32768];
++    wchar_t file[32768];
++    int exe_len = GetModuleFileNameW(NULL, exe, 32768);
++    int file_len = current_file ?
++        MultiByteToWideChar(CP_UTF8, 0, current_file, -1, file, 32768) : 0;
++    if (exe_len > 0 && exe_len < 32768 && file_len > 0) {
++        _snwprintf(command, 32768, L"\"%ls\" -- \"%ls\"", exe, file);
++    } else {
++        wcsncpy(command, GetCommandLineW(), 32767);
++        command[32767] = 0;
++    }
 +    SetEnvironmentVariableW(L"MPV_NVAPI_RESTARTED_MODE", mode_guard);
 +    wchar_t pid_guard[16];
 +    _snwprintf(pid_guard, 16, L"%lu", GetCurrentProcessId());
@@ -372,9 +376,9 @@ index 0000000..f771d6b
 +    return false;
 +}
 +
-+bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos)
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, const char *current_file)
 +{
-+    (void)log; (void)mode; (void)playlist_pos;
++    (void)log; (void)mode; (void)current_file;
 +    return false;
 +}
 +
@@ -403,9 +407,8 @@ index 0000000..21bba84
 +// succeeds; callers may use that to decide whether a restart is needed.
 +bool mp_nvapi_set_power_mode(struct mp_log *log, int mode);
 +
-+// Start one replacement process at the requested playlist position. The
-+// per-mode environment guard prevents restart loops while allowing a later
-+// transition to a different power mode. Returns true only when CreateProcessW
-+// works.
-+bool mp_nvapi_restart_once(struct mp_log *log, int mode, int playlist_pos);
++// Start one replacement process on the current file. The per-mode environment
++// guard prevents restart loops while allowing a later transition to a
++// different power mode. Returns true only when CreateProcessW works.
++bool mp_nvapi_restart_once(struct mp_log *log, int mode, const char *current_file);
 
