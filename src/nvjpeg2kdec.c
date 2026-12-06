@@ -859,6 +859,12 @@ static uint64_t rb64(const uint8_t *p)
     return ((uint64_t)rb32(p) << 32) | (uint64_t)rb32(p + 4);
 }
 
+static int is_jp2_container(const uint8_t *data, int size)
+{
+    return data && size >= 12 && rb32(data) == 12 &&
+           memcmp(data + 4, "jP  ", 4) == 0;
+}
+
 static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_size)
 {
     size_t usize;
@@ -872,7 +878,7 @@ static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_si
 
     if (size >= 2 && data[0] == 0xFF && data[1] == 0x4F)
         return data;
-    if (size < 12 || rb32(data) != 12 || memcmp(data + 4, "jP  ", 4) != 0)
+    if (!is_jp2_container(data, size))
         return data;
 
     usize = (size_t)size;
@@ -1813,10 +1819,15 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
-    st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
-                             1, 0, ctx->jpeg_stream);
-    if (st == NVJPEG2K_STATUS_SUCCESS) {
-        have_meta = 1;
+    if (is_jp2_container(avpkt->data, avpkt->size)) {
+        st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
+                                 1, 0, ctx->jpeg_stream);
+        if (st == NVJPEG2K_STATUS_SUCCESS) {
+            have_meta = 1;
+        } else {
+            st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
+                                     0, 0, ctx->jpeg_stream);
+        }
     } else {
         st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
                                  0, 0, ctx->jpeg_stream);

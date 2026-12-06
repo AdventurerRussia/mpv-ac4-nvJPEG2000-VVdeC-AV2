@@ -217,10 +217,10 @@ index 00000000..f55b5d48
 +#endif /* AVCODEC_NVJPEG2K_LOADER_H */
 diff --git a/libavcodec/nvjpeg2kdec.c b/libavcodec/nvjpeg2kdec.c
 new file mode 100644
-index 00000000..a65ad0f5
+index 00000000..6d0d5d46
 --- /dev/null
 +++ b/libavcodec/nvjpeg2kdec.c
-@@ -0,0 +1,2305 @@
+@@ -0,0 +1,2316 @@
 +/*
 + * JPEG 2000 decoder using NVIDIA nvJPEG2000 GPU library (dynamic loading)
 + *
@@ -1082,6 +1082,12 @@ index 00000000..a65ad0f5
 +    return ((uint64_t)rb32(p) << 32) | (uint64_t)rb32(p + 4);
 +}
 +
++static int is_jp2_container(const uint8_t *data, int size)
++{
++    return data && size >= 12 && rb32(data) == 12 &&
++           memcmp(data + 4, "jP  ", 4) == 0;
++}
++
 +static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_size)
 +{
 +    size_t usize;
@@ -1095,7 +1101,7 @@ index 00000000..a65ad0f5
 +
 +    if (size >= 2 && data[0] == 0xFF && data[1] == 0x4F)
 +        return data;
-+    if (size < 12 || rb32(data) != 12 || memcmp(data + 4, "jP  ", 4) != 0)
++    if (!is_jp2_container(data, size))
 +        return data;
 +
 +    usize = (size_t)size;
@@ -2036,10 +2042,15 @@ index 00000000..a65ad0f5
 +        goto done;
 +    }
 +
-+    st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
-+                             1, 0, ctx->jpeg_stream);
-+    if (st == NVJPEG2K_STATUS_SUCCESS) {
-+        have_meta = 1;
++    if (is_jp2_container(avpkt->data, avpkt->size)) {
++        st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
++                                 1, 0, ctx->jpeg_stream);
++        if (st == NVJPEG2K_STATUS_SUCCESS) {
++            have_meta = 1;
++        } else {
++            st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
++                                     0, 0, ctx->jpeg_stream);
++        }
 +    } else {
 +        st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
 +                                 0, 0, ctx->jpeg_stream);
