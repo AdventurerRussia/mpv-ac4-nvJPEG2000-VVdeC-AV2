@@ -88,6 +88,9 @@ When working on decoder tasks and audit items:
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - `yt-dlp.exe` must always be checked and updated to the latest available upstream version (`yt-dlp -U`) before packaging.
 - Temporary build or decoder directories like `DECODIR` must never be included.
+- ZIP compression MUST remain standard ZIP/Deflate for Windows Explorer and universal archive compatibility. Build the primary archive with 7-Zip `-tzip -mm=Deflate -mx=9 -mfb=258 -mpass=15`; never use LZMA, Deflate64, Zstandard, UPX, or executable repacking.
+- If installed, try ECT (`ect -9 -zip`) and AdvanceCOMP (`advzip -z -4 -i 50`) on copies. Validate every candidate with `7z t`, compare entry names with the primary archive, and keep the smallest valid candidate. Report candidate sizes and savings in the packaging log.
+- Do not add `.git`, temporary files, logs, caches, debug symbols, or archives already inside the player distribution unless they are required runtime assets. Do not create nested source archives.
 - Package Windows x64 archive via: `powershell -ExecutionPolicy Bypass -File R:\agent\make_release_zip.ps1 -Version <version>` (outputs to `R:\release_assets_<version>\` using `mpv-build-cuda-short\mpv.exe`, `install\bin\` FFmpeg/decoder DLLs, and `R:\MPV PLAYER AC-4` base assets, and synchronizes `R:\MPV PLAYER AC-4` with the clean release). Do **not** build or upload a separate `MPV-AC4-nvJPEG2000-Source-*.zip` asset (GitHub auto-generates source archives from the release tag).
 
 ---
@@ -110,7 +113,7 @@ When working on decoder tasks and audit items:
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T23, plus T14/T15) with automated compilation.
+  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T24, plus T14/T15) with automated compilation.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
