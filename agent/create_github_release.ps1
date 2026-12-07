@@ -129,7 +129,7 @@ if ($existingAsset) {
 }
 
 $uploadBase = $release.upload_url -replace '\{\?[^}]*\}', ''
-$uploadUri = "$uploadBase?name=$([uri]::EscapeDataString($assetName))"
+$uploadUri = "${uploadBase}?name=$([uri]::EscapeDataString($assetName))"
 $uploadHeaders = @{
     Authorization = "Bearer $token"
     Accept        = 'application/vnd.github+json'
