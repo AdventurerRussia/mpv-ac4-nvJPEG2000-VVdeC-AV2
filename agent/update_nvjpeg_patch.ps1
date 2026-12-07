@@ -19,6 +19,13 @@ if ($LASTEXITCODE -eq 1 -and $headerDiff) {
 }
 
 if ($patchContent) {
+    # The MSYS wrapper may return CRLF-terminated strings even when the
+    # generated patch is intended to be LF-only.  Normalize the diff lines
+    # before persisting it so git diff --check is deterministic on Windows.
+    $patchContent = @($patchContent | ForEach-Object {
+        ($_ -replace "`r$", "") -replace "[ \t]+$", ""
+    })
+
     # If nvjpeg files are untracked in git upstream, create diff manually
     $srcDec = "R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c"
     $srcLoader = "R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_loader.h"
@@ -28,9 +35,22 @@ if ($patchContent) {
     Copy-Item $srcLoader "R:\mpv-ac4-repo\src\nvjpeg2k_loader.h" -Force
     Copy-Item $srcPack "R:\mpv-ac4-repo\src\nvjpeg2k_pack.h" -Force
     
-    # Persist the generated unified diff in both patch locations.
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($LOCAL_PATCH, (($patchContent -join "`r`n") + "`r`n"), $utf8NoBom)
+    # Keep mirror source files LF-only.  Do not rewrite the FFmpeg working
+    # copy: it may have user-owned line-ending state outside this release
+    # mirror.
+    foreach ($mirrorSource in @(
+        "R:\mpv-ac4-repo\src\nvjpeg2kdec.c",
+        "R:\mpv-ac4-repo\src\nvjpeg2k_loader.h",
+        "R:\mpv-ac4-repo\src\nvjpeg2k_pack.h"
+    )) {
+        $mirrorText = [System.IO.File]::ReadAllText($mirrorSource)
+        $mirrorText = $mirrorText -replace "`r`n", "`n" -replace "`r", "`n"
+        [System.IO.File]::WriteAllText($mirrorSource, $mirrorText, $utf8NoBom)
+    }
+
+    # Persist the generated unified diff in both patch locations.
+    [System.IO.File]::WriteAllText($LOCAL_PATCH, (($patchContent -join "`n") + "`n"), $utf8NoBom)
     Copy-Item $LOCAL_PATCH $REPO_PATCH -Force
     
     Write-Host "  Updated src/ and synchronized the standalone patch." -ForegroundColor Green

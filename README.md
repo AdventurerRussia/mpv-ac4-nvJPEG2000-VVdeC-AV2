@@ -262,13 +262,16 @@ ninja -C mpv-build install
 
 ### 5. Package
 
-After building and installing the required FFmpeg/mpv components, run the packaging script from the repository root:
+For the maintained Windows workspace, package only through the versioned release
+pipeline:
 
-```bash
-python scripts/package_portable.py
+```powershell
+powershell -ExecutionPolicy Bypass -File R:\agent\prepare_release.ps1 -Version <version>
 ```
 
-The script contains local Windows/MSYS2 paths and may need adaptation.
+This runs the preflight, regression tests, sample verification, recursive DLL
+audit, and standard Deflate ZIP packaging. The historical `scripts/` packaging
+helpers are no longer maintained.
 
 ---
 

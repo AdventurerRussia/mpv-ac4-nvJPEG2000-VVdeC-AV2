@@ -1,0 +1,161 @@
+param(
+    [string]$Version = '',
+    [switch]$SkipPatchSync,
+    [switch]$Commit,
+    [switch]$Push,
+    [string]$CommitMessage = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$mirrorRoot = Join-Path $projectRoot 'mpv-ac4-repo'
+$envScript = Join-Path $PSScriptRoot 'env.ps1'
+
+if ($Push -and -not $Commit) {
+    throw '-Push requires -Commit so that only the reviewed staged state is published.'
+}
+
+if (Test-Path -LiteralPath $envScript) {
+    . $envScript
+}
+if (-not (Test-Path -LiteralPath (Join-Path $mirrorRoot '.git'))) {
+    throw "Repository mirror is unavailable: $mirrorRoot"
+}
+
+function Invoke-MirrorGit {
+    param([string[]]$Arguments)
+
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        # Git writes harmless CRLF and advice messages to stderr. Capture and
+        # display them without letting PowerShell's Stop policy turn them into
+        # exceptions; the exit code remains the authoritative result.
+        $ErrorActionPreference = 'Continue'
+        $output = & git '-c' ("safe.directory={0}" -f $mirrorRoot) '-C' $mirrorRoot @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($output) {
+        $output | ForEach-Object { Write-Host $_ }
+    }
+    if ($code -ne 0) {
+        throw ("git {0} failed with exit code {1}." -f ($Arguments -join ' '), $code)
+    }
+    return @($output)
+}
+
+Write-Host '=== Synchronizing release mirror ===' -ForegroundColor Cyan
+
+if (-not $SkipPatchSync) {
+    $patchSync = Join-Path $PSScriptRoot 'update_nvjpeg_patch.ps1'
+    if (Test-Path -LiteralPath $patchSync) {
+        & powershell -ExecutionPolicy Bypass -File $patchSync
+        if ($LASTEXITCODE -ne 0) {
+            throw "Patch synchronization failed with exit code $LASTEXITCODE."
+        }
+    }
+}
+
+$filesToSync = @(
+    'GEMINI.md',
+    'agent/update_nvjpeg_patch.ps1',
+    'agent/project_preflight.ps1',
+    'agent/prepare_codec_matrix.ps1',
+    'agent/prepare_release.ps1',
+    'agent/sync_release_repo.ps1',
+    'agent/create_github_release.ps1',
+    'agent/build_and_test.ps1',
+    'agent/verify_runtime_dlls.ps1',
+    'agent/git_status_all.ps1'
+)
+
+foreach ($relativePath in $filesToSync) {
+    $sourcePath = Join-Path $projectRoot $relativePath
+    $destinationPath = Join-Path $mirrorRoot $relativePath
+    if (-not (Test-Path -LiteralPath $sourcePath)) {
+        throw "Cannot synchronize missing source file: $sourcePath"
+    }
+    $destinationDirectory = Split-Path -Parent $destinationPath
+    New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
+    Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
+    Write-Host ("  synced {0}" -f $relativePath)
+}
+
+if ($Version) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Invalid release version '$Version'; expected MAJOR.MINOR.PATCH."
+    }
+
+    $rootNotes = Join-Path $projectRoot ("docs\releases\release_notes_{0}.md" -f $Version)
+    $mirrorNotes = Join-Path $mirrorRoot ("docs\releases\release_notes_{0}.md" -f $Version)
+    if (Test-Path -LiteralPath $rootNotes) {
+        Copy-Item -LiteralPath $rootNotes -Destination $mirrorNotes -Force
+        Write-Host ("  synced docs/releases/release_notes_{0}.md" -f $Version)
+    } elseif (-not (Test-Path -LiteralPath $mirrorNotes)) {
+        throw "Release notes not found in either location: $rootNotes or $mirrorNotes"
+    } else {
+        Write-Host ("  kept existing mirror release notes: {0}" -f $mirrorNotes)
+    }
+}
+
+Invoke-MirrorGit @('diff', '--check') | Out-Null
+$status = Invoke-MirrorGit @('status', '--short')
+if (-not $status) {
+    Write-Host 'Mirror is already clean; nothing to commit.' -ForegroundColor Green
+    return
+}
+
+if (-not $Commit) {
+    Write-Host 'Synchronization complete. Review the status above; no commit or push was performed.' -ForegroundColor Yellow
+    return
+}
+
+$stagePaths = @(
+    'GEMINI.md',
+    'agent/update_nvjpeg_patch.ps1',
+    'agent/project_preflight.ps1',
+    'agent/prepare_codec_matrix.ps1',
+    'agent/prepare_release.ps1',
+    'agent/sync_release_repo.ps1',
+    'agent/create_github_release.ps1',
+    'agent/build_and_test.ps1',
+    'agent/verify_runtime_dlls.ps1',
+    'agent/git_status_all.ps1',
+    'src/nvjpeg2kdec.c',
+    'src/nvjpeg2k_loader.h',
+    'src/nvjpeg2k_pack.h',
+    'patches/ffmpeg-9.0.2-nvjpeg2k.patch'
+)
+if ($Version) {
+    $stagePaths += "docs/releases/release_notes_$Version.md"
+}
+$stagePaths = @($stagePaths | Where-Object { Test-Path -LiteralPath (Join-Path $mirrorRoot $_) })
+
+$addArguments = @('add', '--') + $stagePaths
+Invoke-MirrorGit $addArguments | Out-Null
+$cachedCheck = & git '-c' ("safe.directory={0}" -f $mirrorRoot) '-C' $mirrorRoot 'diff' '--cached' '--quiet' '--exit-code' 2>&1
+$cachedCode = $LASTEXITCODE
+if ($cachedCode -eq 0) {
+    Write-Host 'Selected synchronized files produced no staged changes.' -ForegroundColor Green
+    return
+}
+if ($cachedCode -ne 1) {
+    throw 'Unable to inspect staged mirror changes.'
+}
+
+if (-not $CommitMessage) {
+    $CommitMessage = if ($Version) { "Release v$Version" } else { 'Sync project tooling and decoder sources' }
+}
+Invoke-MirrorGit @('commit', '-m', $CommitMessage) | Out-Null
+
+if ($Push) {
+    $branch = (Invoke-MirrorGit @('branch', '--show-current') | Select-Object -First 1).Trim()
+    if (-not $branch) {
+        throw 'Cannot push: the mirror has no current branch.'
+    }
+    Invoke-MirrorGit @('push', 'origin', $branch) | Out-Null
+    Write-Host ("Pushed origin/{0}." -f $branch) -ForegroundColor Green
+} else {
+    Write-Host 'Committed locally. No push was performed.' -ForegroundColor Green
+}

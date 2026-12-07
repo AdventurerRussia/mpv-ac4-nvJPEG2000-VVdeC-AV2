@@ -994,10 +994,13 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
             *mct = cs[i + 6];
         } else if (marker == 0x54) {
             /* NLT marker segment (ISO/IEC 15444-2 Annex A.4.10) */
-            /* Cnlt is one byte for Csiz < 257 and two bytes otherwise. */
-            int t_offset = siz_ncomp > 256 ? 4 : 3;
-            if (len >= t_offset + 2 && cs[i + t_offset] == 3)
-                *has_nlt3 = 1;
+            /* Each record is Cnlt (16-bit), Tnlt, BDnlt. */
+            for (int nlt_offset = 4; nlt_offset + 1 < len; nlt_offset += 4) {
+                if (cs[i + nlt_offset] == 3) {
+                    *has_nlt3 = 1;
+                    break;
+                }
+            }
             if (sig)
                 sig->has_nlt3 = (uint8_t)*has_nlt3;
         }

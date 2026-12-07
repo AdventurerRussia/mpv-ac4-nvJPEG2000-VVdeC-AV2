@@ -1,10 +1,10 @@
 diff --git a/meson.build b/meson.build
-index 2567e06..b9b5f22 100644
+index 9037399..b9b5f22 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1409,8 +1410,9 @@ if features['cuda-hwaccel']
+@@ -1410,8 +1410,9 @@ if features['cuda-hwaccel']
  endif
- 
+
  cuda_interop = get_option('cuda-interop').require(
 -    features['cuda-hwaccel'] and (features['gl'] or features['vulkan']),
 -    error_message: 'cuda-hwaccel and either gl or vulkan were not found!',
@@ -14,18 +14,18 @@ index 2567e06..b9b5f22 100644
  )
  features += {'cuda-interop': cuda_interop.allowed()}
  if features['cuda-interop'] and features['gl']
-@@ -1419,6 +1421,9 @@ endif
+@@ -1420,6 +1421,9 @@ endif
  if features['cuda-interop'] and features['vulkan']
      sources += files('video/out/hwdec/hwdec_cuda_vk.c')
  endif
 +if features['cuda-interop'] and features['d3d11']
 +    sources += files('video/out/hwdec/hwdec_cuda_d3d11.c')
 +endif
- 
+
  android_media_ndk = get_option('android-media-ndk').require(
      features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
 diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
-index 3995f46..41d8a62 100644
+index 3995f46..c1bad95 100644
 --- a/video/out/hwdec/hwdec_cuda.c
 +++ b/video/out/hwdec/hwdec_cuda.c
 @@ -63,6 +63,9 @@ static const struct cuda_interop_fn *interop_fns[] = {
@@ -39,32 +39,92 @@ index 3995f46..41d8a62 100644
      NULL
  };
 @@ -107,7 +110,7 @@ static int cuda_init(struct ra_hwdec *hw)
- 
+
      if (!p->ext_init || !p->ext_uninit) {
          MP_MSG(hw, level,
 -               "CUDA hwdec only works with OpenGL or Vulkan backends.\n");
 +               "CUDA hwdec only works with OpenGL, Vulkan, or D3D11 backends.\n");
          return -1;
      }
- 
+
+@@ -234,15 +237,22 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+     CudaFunctions *cu = p_owner->cu;
+     CUcontext dummy;
+     int ret = 0, eret = 0;
++    int active_plane = -1;
++    bool active_mapped = false;
+
+     ret = CHECK_CU(cu->cuCtxPushCurrent(p->display_ctx));
+     if (ret < 0)
+         return ret;
+
+     for (int n = 0; n < p->layout.num_planes; n++) {
++        active_plane = n;
++        active_mapped = false;
+         if (p_owner->ext_wait) {
+-            if (!p_owner->ext_wait(mapper, n))
++            if (!p_owner->ext_wait(mapper, n)) {
++                ret = -1;
+                 goto error;
++            }
++            active_mapped = true;
+         }
+
+         CUDA_MEMCPY2D cpy = {
+@@ -262,16 +272,33 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+             goto error;
+
+         if (p_owner->ext_signal) {
+-            if (!p_owner->ext_signal(mapper, n))
++            if (!p_owner->ext_signal(mapper, n)) {
++                ret = -1;
++                // The callback was invoked and owns cleanup of the active
++                // mapping even when the signal operation reports failure.
++                active_mapped = false;
+                 goto error;
++            }
++            active_mapped = false;
+         }
+     }
+-    if (p_owner->do_full_sync)
+-        CHECK_CU(cu->cuStreamSynchronize(0));
++    if (p_owner->do_full_sync) {
++        ret = CHECK_CU(cu->cuStreamSynchronize(0));
++        if (ret < 0)
++            goto error;
++    }
+
+     // fall through
+  error:
+
++    // ext_wait maps one plane at a time.  If the copy or a later callback
++    // fails before ext_signal runs, release the active mapping so the next
++    // frame can recover instead of seeing a permanently mapped resource.
++    if (active_mapped && active_plane >= 0 && p_owner->ext_signal) {
++        p_owner->ext_signal(mapper, active_plane);
++        active_mapped = false;
++    }
++
+     // Regardless of success or failure, we no longer need the source image,
+     // because this hwdec makes an explicit memcpy into the mapper textures
+     mp_image_unrefp(&mapper->src);
 diff --git a/video/out/hwdec/hwdec_cuda.h b/video/out/hwdec/hwdec_cuda.h
 index d63f0ce..10fdbda 100644
 --- a/video/out/hwdec/hwdec_cuda.h
 +++ b/video/out/hwdec/hwdec_cuda.h
 @@ -66,4 +66,6 @@ extern struct cuda_interop_fn cuda_gl_fn;
- 
+
  extern struct cuda_interop_fn cuda_vk_fn;
- 
+
 +extern struct cuda_interop_fn cuda_d3d11_fn;
 +
  int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func);
-
 diff --git a/video/out/hwdec/hwdec_cuda_d3d11.c b/video/out/hwdec/hwdec_cuda_d3d11.c
 new file mode 100644
-index 0000000..c4b27fe
+index 0000000..c6d73f6
 --- /dev/null
 +++ b/video/out/hwdec/hwdec_cuda_d3d11.c
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,234 @@
 +/*
 + * Copyright (c) 2026
 + *
@@ -108,8 +168,11 @@ index 0000000..c4b27fe
 +    p->ext[n] = ed3d;
 +
 +    ID3D11Device *device = ra_d3d11_get_device(mapper->ra);
-+    if (!device)
++    if (!device) {
++        p->ext[n] = NULL;
++        talloc_free(ed3d);
 +        return false;
++    }
 +
 +    DXGI_FORMAT dxgi_format = ra_d3d11_get_format(format);
 +    if (dxgi_format == DXGI_FORMAT_UNKNOWN)
@@ -155,6 +218,7 @@ index 0000000..c4b27fe
 +    ID3D11Device_Release(device);
 +    return true;
 +
++error_device:
 +    if (ed3d->mapped) {
 +        cu->cuGraphicsUnmapResources(1, &ed3d->cu_res, 0);
 +        ed3d->mapped = false;
@@ -163,7 +227,8 @@ index 0000000..c4b27fe
 +        cu->cuGraphicsUnregisterResource(ed3d->cu_res);
 +        ed3d->cu_res = 0;
 +    }
-+error_device:
++    p->ext[n] = NULL;
++    talloc_free(ed3d);
 +    ID3D11Device_Release(device);
 +    return false;
 +}

@@ -45,9 +45,44 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
   4. Verify sample media with `powershell -ExecutionPolicy Bypass -File R:\agent\test_samples_nvjpeg.ps1`.
   5. Sync patch and commit: `powershell -ExecutionPolicy Bypass -File R:\agent\update_nvjpeg_patch.ps1`.
 
+### Test Runtime DLL Preflight (Mandatory)
+
+- Never treat a direct launch of a DLL-dependent test from `R:\tests` as a valid runtime check. Windows may not resolve the FFmpeg/MinGW dependency tree from the test directory, even when the DLLs are present in `R:\install\bin`.
+- `agent\run_all_tests.ps1` is the canonical launcher. It automatically loads `agent\env.ps1`, verifies that `R:\tests` is mounted, and stages the test executable beside the complete `R:\install\bin\*.dll` set before running DLL-dependent tests.
+- If a test returns `0xC0000135` / `-1073741515`, classify it first as a runtime-DLL resolution failure. Re-run it from a temporary staging directory containing the executable and all `R:\install\bin\*.dll`; do not classify it as a decoder failure until the staged run has started successfully.
+- A missing `R:` drive or missing test directory is an environment failure. The runner must stop with an explicit error and must never report `0 PASSED, 0 FAILED` as if a test suite had completed.
+- Any new DLL-dependent test must be added to the runner's staging list and must be verified with the same staged launch path. The test report must record both the staging method and the exit code.
+- `agent/prepare_codec_matrix.ps1` is the one-time fixture preparation tool. It creates 5-second JPEG2000 and VVC files and a 5-second AV2 remux under `samples/codec_matrix/`; it is never called by the general test runner.
+- `tests/test_t30_codec_matrix.ps1` is player-only: it verifies fixture SHA-256 values, stages the rebuilt `mpv.exe` with the complete portable DLL set, and plays the prebuilt JPEG2000, VVC and AV2 fixtures for a maximum of 5 seconds. It never invokes FFmpeg or encodes during a test. It writes `tests/results/codec_matrix/latest/latest.md` and `latest.json`.
+
 ---
 
-## 4. Development & Audit Rules (T01–T29)
+### Reusable Automation (Mandatory Entry Points)
+
+- `agent/project_preflight.ps1` is the read-only environment gate. Run it before a build or release; use `-Release -Version <version>` for release-specific checks and `-RequireNvidia` only for hardware-required work. A failed preflight blocks further actions.
+- `agent/build_and_test.ps1 -Target Nvjpeg|Ffmpeg|Mpv|All` is the unified build entry point. It selects the current short mpv build tree, uses `msys.ps1`, runs the regression suite including the player-only 5-second T30 codec matrix, and verifies samples unless explicitly skipped. Run `agent/prepare_codec_matrix.ps1` separately when fixtures need to be regenerated. Do not use the older standalone shell wrappers when a current Windows build is required.
+- `agent/verify_runtime_dlls.ps1` recursively audits PE imports with `objdump.exe` and reports unresolved non-system DLLs before a player or package is launched. Use it against `R:\MPV PLAYER AC-4\mpv.exe` after a build and against a release staging directory before upload.
+- `agent/git_status_all.ps1` prints branch, dirty-state, upstream divergence, and HEAD for FFmpeg, mpv, and the release mirror. Run it before editing or publishing so unrelated user changes are preserved.
+- `agent/prepare_release.ps1 -Version <version>` is the preferred release preparation entry point. It runs preflight, the complete regression runner, JPEG 2000 sample verification, and the standard ZIP packager. `-SkipTests` and `-SkipSamples` are explicit exceptions and must be reported.
+- `agent/sync_release_repo.ps1 -Version <version>` synchronizes the mirror's `GEMINI.md`, release helpers, nvJPEG2000 sources/patch, and release notes, then prints the mirror status. It never commits or pushes unless `-Commit` or `-Push` is explicitly supplied; `-Push` requires `-Commit`.
+- `agent/create_github_release.ps1 -Version <version>` creates the GitHub release and uploads the validated archive using the Git Credential Manager token. It is create-only by default; use `-Overwrite` only when replacing an existing release asset is intentional. Use `-DryRun` to validate the plan without reading credentials or contacting GitHub.
+- Do not run the GitHub uploader before the archive name, release notes, test result, and mirror status have been checked. GitHub's generated source archives are sufficient; never upload a separate source ZIP.
+- The root `agent/` directory contains only supported entry points. Historical one-off AC-4, `mpv-portable`, and old packaging helpers were removed; do not recreate hardcoded ad-hoc scripts there. Put temporary diagnostics in `tests/results/` or `tmp/` and promote them only when they become repeatable tools.
+
+Recommended release flow:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File R:\agent\project_preflight.ps1 -Release -Version <version>
+powershell -ExecutionPolicy Bypass -File R:\agent\prepare_release.ps1 -Version <version>
+powershell -ExecutionPolicy Bypass -File R:\agent\sync_release_repo.ps1 -Version <version>
+# Review the printed mirror status, then explicitly publish the reviewed commit:
+powershell -ExecutionPolicy Bypass -File R:\agent\sync_release_repo.ps1 -Version <version> -Commit -Push
+powershell -ExecutionPolicy Bypass -File R:\agent\create_github_release.ps1 -Version <version>
+```
+
+---
+
+## 4. Development & Audit Rules (T01–T30)
 When working on decoder tasks and audit items:
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
@@ -109,6 +144,11 @@ When working on decoder tasks and audit items:
   - `tests/test_t27_mpvs_patch_chain.ps1` — applies all published mpv patches to a clean source worktree in release order and checks patch hygiene.
   - `tests/test_t28_decoder_audit.c` — GPU-free regression tests for NLT marker positions, complete per-component sticky signatures, and explicit `AV_PIX_FMT_NONE` negotiation rejection.
   - `tests/test_t29_nonwindows_options.ps1` — verifies that the non-Windows decoder context matches the shared option table.
+  - `tests/test_t31_cuda_d3d11_audit.ps1` — source-level CUDA–D3D11 ownership, mapped-error, shared-resource, and init-cleanup contract checks.
+  - `tests/test_t32_cuda_d3d11_lifecycle.ps1` — staged CUDA–D3D11 lifecycle, frame-pool, and format-sequence smoke test; not a long-soak leak proof.
+  - `tests/test_t33_cuda_d3d11_pixel_parity.ps1` — first-frame D3D11 CUDA-versus-software screenshot pixel comparison with a 1-LSB tolerance.
+  - `agent/prepare_codec_matrix.ps1` — one-time preparation of the 5-second JPEG2000, VVC and AV2 player fixtures; not called by general tests.
+  - `tests/test_t30_codec_matrix.ps1` — player-only playback test for the prepared JPEG2000, VVC and AV2 fixtures with decoder-selection and successful-completion evidence.
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
     - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
     - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
@@ -121,13 +161,21 @@ When working on decoder tasks and audit items:
   - `samples/jpeg2000/` — J2K/JP2 box test files (`sample_colr_*.jp2`, `sample_nlt*.jp2`, `seq_*.j2k`), video streams (`test_*.mkv`), and `zc_10s/` (9 10-second zero-copy format verification streams).
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
+  - `samples/codec_matrix/` — prebuilt 5-second JPEG2000, VVC and AV2 player fixtures plus `manifest.json`; regenerate only with `agent/prepare_codec_matrix.ps1`.
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T27, plus T14/T15) with automated compilation.
+  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T33, plus T14/T15) with automated compilation, D3D11 pixel parity, and the codec matrix. T32 lifecycle stress remains an explicit opt-in test.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
   - `agent/update_nvjpeg_patch.ps1` — Synchronizes `src/` and updates the standalone patch file.
   - `agent/make_release_zip.ps1` — Builds clean Windows x64 release archive and synchronizes `MPV PLAYER AC-4/` (auto-updates `yt-dlp`).
+  - `agent/project_preflight.ps1` — Read-only gate for the mounted drive, runtime DLL inventory, tools, repositories, and release prerequisites.
+  - `agent/build_and_test.ps1` — Unified current-target build, runtime audit, regression tests, and sample verification entry point.
+  - `agent/verify_runtime_dlls.ps1` — Recursive PE import audit for the player and release staging directories.
+  - `agent/git_status_all.ps1` — Read-only status report for FFmpeg, mpv, and the release mirror.
+  - `agent/prepare_release.ps1` — Runs the complete release verification and packaging sequence for a version.
+  - `agent/sync_release_repo.ps1` — Synchronizes release metadata/tooling and optionally commits/pushes the mirror with explicit switches.
+  - `agent/create_github_release.ps1` — Version-aware GitHub release and ZIP uploader with dry-run and safe overwrite modes.
   - `agent/msys.ps1` — Runner for commands inside the MSYS2 UCRT64 toolchain environment.
 - `MPV PLAYER AC-4/` — Ready-to-run portable distribution of mpv with nvJPEG2000, AC-4, VVdeC, and AV2 (`libdav2d`).
 - `mpv-ac4-repo/` — Local clone of the GitHub repository (`origin main`).
@@ -180,9 +228,9 @@ When working on decoder tasks and audit items:
 
 ## 12. Continuation Checklist for Another AI
 1. Read this file and [jpeg2000_decoder_audit_followup_2026-12-06.md](file:///R:/docs/jpeg2000_decoder_audit_followup_2026-12-06.md) before changing decoder behavior.
-2. Inspect `git status` inside `R:\src\ffmpeg-upstream`, `R:\src\mpv`, and `R:\mpv-ac4-repo` and preserve unrelated user changes.
-3. Build with `fast_rebuild_nvjpeg.ps1`, then run `run_all_tests.ps1`, `test_samples_nvjpeg.ps1`, and `test_t15_differential.ps1`.
+2. Run `git_status_all.ps1`, inspect the three repositories, and preserve unrelated user changes.
+3. Build with `build_and_test.ps1 -Target Nvjpeg` (or `-Target Ffmpeg`, `-Target Mpv`, or `-Target All` when appropriate), then use the runner and sample results as evidence.
 4. For performance claims, repeat hidden A/B tests and report medians plus run spread.
 5. Keep source changes in `src/ffmpeg-upstream`, synchronize the patch/repository mirror with `update_nvjpeg_patch.ps1`, and keep `mpv-ac4-repo/src/` synced for any updated decoder files (e.g., `libdav2d.c`, `ac4_parser.c`).
-6. Rebuild, validate, and synchronize `MPV PLAYER AC-4/` with `make_release_zip.ps1`.
-7. For releases, keep all release notes under `mpv-ac4-repo/docs/releases/` (keep the repo root clean), sync `R:\GEMINI.md` and `update_nvjpeg_patch.ps1` into `R:\mpv-ac4-repo`, commit and push to `origin main`, create or update the version tag, build the Windows x64 archive with `make_release_zip.ps1`, upload `MPV-AC4-nvJPEG2000-Windows-<version>-x64.zip` to GitHub, and verify the release URL, asset name, and `nvapi-power=auto`.
+6. Rebuild, run `verify_runtime_dlls.ps1`, validate, and synchronize `MPV PLAYER AC-4/` with `make_release_zip.ps1`.
+7. For releases, keep all release notes under `mpv-ac4-repo/docs/releases/` (keep the repo root clean), run `project_preflight.ps1`, use `prepare_release.ps1` for tests and packaging, use `sync_release_repo.ps1` to review and publish the mirror, then use `create_github_release.ps1` to upload `MPV-AC4-nvJPEG2000-Windows-<version>-x64.zip`; finally verify the release URL, asset name, and `nvapi-power=auto`. Never pass `-Commit`, `-Push`, or `-Overwrite` implicitly.

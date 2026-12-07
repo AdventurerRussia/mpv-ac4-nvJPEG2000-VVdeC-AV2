@@ -1,0 +1,144 @@
+param(
+    [string]$Version = '',
+    [string]$TagName = '',
+    [string]$ZipPath = '',
+    [string]$NotesPath = '',
+    [string]$ReleaseTitle = '',
+    [string]$Repo = 'AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2',
+    [switch]$Draft,
+    [switch]$Prerelease,
+    [switch]$Overwrite,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$envScript = Join-Path $PSScriptRoot 'env.ps1'
+if (Test-Path -LiteralPath $envScript) {
+    . $envScript
+}
+
+if (-not $Version -and -not $TagName) {
+    throw 'Specify -Version (for example 2.0.1) or an exact -TagName (for example v2.0.1).'
+}
+if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid version '$Version'; expected MAJOR.MINOR.PATCH."
+}
+if (-not $TagName) {
+    $TagName = "v$Version"
+}
+if (-not $Version -and $TagName -match '^v?(\d+\.\d+\.\d+)$') {
+    $Version = $Matches[1]
+}
+
+if (-not $ZipPath -and $Version) {
+    $ZipPath = "R:\release_assets_$Version\MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
+}
+if (-not $NotesPath -and $Version) {
+    $mirrorNotes = "R:\mpv-ac4-repo\docs\releases\release_notes_$Version.md"
+    $rootNotes = "R:\docs\releases\release_notes_$Version.md"
+    $NotesPath = if (Test-Path -LiteralPath $mirrorNotes) { $mirrorNotes } else { $rootNotes }
+}
+if (-not $ZipPath) { throw 'Unable to infer -ZipPath; specify the release archive explicitly.' }
+if (-not $NotesPath) { throw 'Unable to infer -NotesPath; specify the release notes explicitly.' }
+if (-not (Test-Path -LiteralPath $ZipPath)) { throw "Release archive not found: $ZipPath" }
+if (-not (Test-Path -LiteralPath $NotesPath)) { throw "Release notes not found: $NotesPath" }
+
+$zipFile = Get-Item -LiteralPath $ZipPath
+if ($Version) {
+    $expectedName = "MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
+    if ($zipFile.Name -ne $expectedName) {
+        throw "Archive name '$($zipFile.Name)' does not match the release version. Expected '$expectedName'."
+    }
+}
+if (-not $ReleaseTitle) {
+    $ReleaseTitle = "MPV-Andromeda $TagName"
+}
+
+$bodyText = [System.IO.File]::ReadAllText($NotesPath, [System.Text.Encoding]::UTF8)
+$payloadObject = @{
+    tag_name         = $TagName
+    name             = $ReleaseTitle
+    body             = $bodyText
+    draft            = [bool]$Draft
+    prerelease       = [bool]$Prerelease
+    target_commitish = 'main'
+}
+$payload = $payloadObject | ConvertTo-Json -Depth 4
+
+Write-Host '=== GitHub release upload plan ===' -ForegroundColor Cyan
+Write-Host ("Repository: {0}" -f $Repo)
+Write-Host ("Tag:        {0}" -f $TagName)
+Write-Host ("Title:      {0}" -f $ReleaseTitle)
+Write-Host ("Notes:      {0}" -f $NotesPath)
+Write-Host ("Archive:    {0} ({1:N1} MB)" -f $ZipPath, ($zipFile.Length / 1MB))
+Write-Host ("Mode:       {0}" -f $(if ($Overwrite) { 'create or update' } else { 'create only' }))
+
+if ($DryRun) {
+    Write-Host 'Dry run complete. No credentials were read and no GitHub request was sent.' -ForegroundColor Yellow
+    return
+}
+
+$credentialInput = "protocol=https`nhost=github.com`n"
+$credentialResult = $credentialInput | git credential fill 2>&1
+$passwordLine = $credentialResult | Where-Object { $_ -match '^password=(.+)$' } | Select-Object -First 1
+$token = if ($passwordLine) { ($passwordLine -replace '^password=', '') } else { '' }
+if (-not $token) {
+    throw 'GitHub token was not available through Git Credential Manager.'
+}
+
+$headers = @{
+    Authorization = "Bearer $token"
+    Accept        = 'application/vnd.github+json'
+}
+$apiRoot = "https://api.github.com/repos/$Repo"
+$release = $null
+
+try {
+    $release = Invoke-RestMethod -Uri "$apiRoot/releases/tags/$TagName" -Method Get -Headers $headers
+} catch {
+    $statusCode = $null
+    if ($_.Exception.Response) {
+        $statusCode = [int]$_.Exception.Response.StatusCode
+    }
+    if ($statusCode -ne 404) {
+        throw
+    }
+}
+
+$payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+if ($release) {
+    if (-not $Overwrite) {
+        throw "GitHub release $TagName already exists. Re-run with -Overwrite to update it."
+    }
+    Write-Host "Updating existing release $TagName..."
+    $release = Invoke-RestMethod -Uri "$apiRoot/releases/$($release.id)" -Method Patch -Headers $headers -Body $payloadBytes -ContentType 'application/json; charset=utf-8'
+} else {
+    Write-Host "Creating GitHub release $TagName..."
+    $release = Invoke-RestMethod -Uri "$apiRoot/releases" -Method Post -Headers $headers -Body $payloadBytes -ContentType 'application/json; charset=utf-8'
+}
+
+$assetName = $zipFile.Name
+$existingAsset = @($release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1)
+if ($existingAsset) {
+    if (-not $Overwrite) {
+        throw "GitHub release already contains asset $assetName. Re-run with -Overwrite to replace it."
+    }
+    Write-Host "Removing existing asset $assetName..."
+    Invoke-RestMethod -Uri "$apiRoot/releases/assets/$($existingAsset.id)" -Method Delete -Headers $headers | Out-Null
+}
+
+$uploadBase = $release.upload_url -replace '\{\?[^}]*\}', ''
+$uploadUri = "$uploadBase?name=$([uri]::EscapeDataString($assetName))"
+$uploadHeaders = @{
+    Authorization = "Bearer $token"
+    Accept        = 'application/vnd.github+json'
+    'Content-Type' = 'application/zip'
+}
+Write-Host "Uploading $assetName..."
+$asset = Invoke-RestMethod -Uri $uploadUri -Method Post -Headers $uploadHeaders -InFile $ZipPath
+
+Write-Host ''
+Write-Host 'GitHub release published successfully.' -ForegroundColor Green
+Write-Host ("Release: {0}" -f $release.html_url)
+Write-Host ("Asset:   {0}" -f $asset.browser_download_url)

@@ -1,0 +1,129 @@
+param(
+    [string]$Version = '',
+    [switch]$Release,
+    [switch]$RequireNvidia
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$envScript = Join-Path $PSScriptRoot 'env.ps1'
+
+if (Test-Path -LiteralPath $envScript) {
+    . $envScript
+}
+
+$checks = @()
+$requiredFailures = 0
+
+function Add-Check {
+    param(
+        [string]$Name,
+        [bool]$Passed,
+        [string]$Details,
+        [bool]$Required = $true
+    )
+
+    $state = if ($Passed) { 'PASS' } elseif ($Required) { 'FAIL' } else { 'WARN' }
+    $color = switch ($state) {
+        'PASS' { 'Green' }
+        'FAIL' { 'Red' }
+        default { 'Yellow' }
+    }
+    Write-Host ("[{0}] {1}: {2}" -f $state, $Name, $Details) -ForegroundColor $color
+    $script:checks += [PSCustomObject]@{
+        Name     = $Name
+        Passed   = $Passed
+        Required = $Required
+        Details  = $Details
+    }
+    if (-not $Passed -and $Required) {
+        $script:requiredFailures++
+    }
+}
+
+function Check-Path {
+    param(
+        [string]$Name,
+        [string]$Path,
+        [bool]$Required = $true
+    )
+
+    $exists = Test-Path -LiteralPath $Path
+    Add-Check $Name $exists ($(if ($exists) { $Path } else { "missing: $Path" })) $Required
+}
+
+Write-Host '=== Project preflight ===' -ForegroundColor Cyan
+Write-Host ("Root: {0}" -f $projectRoot)
+
+Check-Path 'R: drive' 'R:\'
+Check-Path 'test directory' 'R:\tests'
+Check-Path 'FFmpeg install bin' 'R:\install\bin'
+Check-Path 'portable player directory' 'R:\MPV PLAYER AC-4'
+Check-Path 'MSYS runner' 'R:\agent\msys.ps1'
+Check-Path 'FFmpeg executable' 'R:\install\bin\ffmpeg.exe'
+Check-Path 'ffprobe executable' 'R:\install\bin\ffprobe.exe'
+foreach ($av2SampleName in @('test_av2_10s.ivf', 'test_av2_10s.mkv', 'test_av2_10s.mp4')) {
+    Check-Path ("AV2 codec-matrix sample {0}" -f $av2SampleName) (Join-Path 'R:\samples\av2' $av2SampleName)
+}
+Check-Path 'codec-matrix fixture manifest' 'R:\samples\codec_matrix\manifest.json'
+foreach ($codecFixtureName in @('jpeg2000_5s.mkv', 'vvc_5s.mkv', 'av2_5s.mkv')) {
+    Check-Path ("codec-matrix fixture {0}" -f $codecFixtureName) (Join-Path 'R:\samples\codec_matrix' $codecFixtureName)
+}
+
+$runtimeDlls = @()
+if (Test-Path -LiteralPath 'R:\install\bin') {
+    $runtimeDlls = @(Get-ChildItem -LiteralPath 'R:\install\bin' -Filter '*.dll' -File)
+}
+Add-Check 'runtime DLL inventory' ($runtimeDlls.Count -gt 0) ("{0} DLL(s) in R:\install\bin" -f $runtimeDlls.Count)
+
+foreach ($dllName in @('avcodec-63.dll', 'avutil-61.dll')) {
+    Check-Path "required runtime $dllName" (Join-Path 'R:\install\bin' $dllName)
+}
+
+$repoPath = Join-Path $projectRoot 'mpv-ac4-repo'
+Check-Path 'repository mirror directory' $repoPath
+Check-Path 'repository mirror .git' (Join-Path $repoPath '.git')
+
+if (Test-Path -LiteralPath (Join-Path $repoPath '.git')) {
+    $gitRoot = & git '-c' ("safe.directory={0}" -f $repoPath) '-C' $repoPath 'rev-parse' '--show-toplevel' 2>$null
+    Add-Check 'repository mirror is readable by Git' ($LASTEXITCODE -eq 0) ($(if ($LASTEXITCODE -eq 0) { ($gitRoot | Select-Object -First 1) } else { 'git rev-parse failed' }))
+
+    $originUrl = & git '-c' ("safe.directory={0}" -f $repoPath) '-C' $repoPath 'remote' 'get-url' 'origin' 2>$null
+    Add-Check 'repository mirror has origin' ($LASTEXITCODE -eq 0 -and $originUrl) ($(if ($LASTEXITCODE -eq 0) { ($originUrl | Select-Object -First 1) } else { 'origin is not configured' }))
+}
+
+if ($Release) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+        Add-Check 'release version' $false ("invalid version: '$Version' (expected MAJOR.MINOR.PATCH)")
+    } else {
+        Add-Check 'release version' $true $Version
+        $notesCandidates = @(
+            (Join-Path $repoPath ("docs\releases\release_notes_{0}.md" -f $Version)),
+            (Join-Path $projectRoot ("docs\releases\release_notes_{0}.md" -f $Version))
+        )
+        $notesPath = $notesCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        Add-Check 'release notes' ($null -ne $notesPath) ($(if ($notesPath) { $notesPath } else { "missing release_notes_$Version.md" }))
+    }
+
+    $sevenZip = @(
+        (Get-Command '7z.exe' -ErrorAction SilentlyContinue).Source,
+        (Get-Command '7z' -ErrorAction SilentlyContinue).Source,
+        'C:\Program Files\7-Zip\7z.exe',
+        'C:\Program Files\7-Zip\7zz.exe'
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    Add-Check '7-Zip release compressor' ($null -ne $sevenZip) ($(if ($sevenZip) { $sevenZip } else { '7z.exe not found' }))
+    Check-Path 'release mpv executable' 'R:\mpv-build-cuda-short\mpv.exe'
+    Check-Path 'release ffmpeg executable' 'R:\install\bin\ffmpeg.exe'
+}
+
+if ($RequireNvidia) {
+    $nvcudaPath = Join-Path $env:SystemRoot 'System32\nvcuda.dll'
+    Check-Path 'NVIDIA CUDA driver' $nvcudaPath
+}
+
+$passedCount = @($checks | Where-Object Passed).Count
+Write-Host ("Preflight result: {0}/{1} checks passed." -f $passedCount, $checks.Count) -ForegroundColor $(if ($requiredFailures -eq 0) { 'Green' } else { 'Red' })
+
+if ($requiredFailures -gt 0) {
+    throw ("Project preflight failed with {0} required check(s). No build, test, or release action is safe to start." -f $requiredFailures)
+}

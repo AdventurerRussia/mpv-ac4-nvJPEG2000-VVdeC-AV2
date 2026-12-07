@@ -4,7 +4,7 @@
 
 #### JPEG 2000 parser and fallback state
 
-- Fixed NLT marker pre-scanning so the decoder checks the actual `Tnlt` field instead of mistaking a component index containing byte value `3` for NLT Type 3.
+- Fixed NLT marker pre-scanning to parse the 16-bit `Cnlt` field, inspect every `Cnlt/Tnlt/BDnlt` record, and avoid mistaking a component index containing byte value `3` for NLT Type 3.
 - Extended sticky software-fallback signatures to include precision and signedness for every supported component, preventing unrelated component layouts from being treated as the same stream.
 - Honored an explicit `AV_PIX_FMT_NONE` result from FFmpeg format negotiation. The decoder now aborts before allocating or decoding a frame when the caller rejects all offered formats.
 - Fixed the shared `hw_pool_size` option layout in the non-Windows decoder branch so the source compiles consistently when the decoder is enabled there.
@@ -13,7 +13,7 @@
 
 #### Regression coverage
 
-- Added T28 GPU-free regression coverage for NLT byte positions, per-component sticky signatures, and explicit format-negotiation rejection.
+- Added T28 GPU-free regression coverage for 16-bit NLT fields, multi-component records, truncated markers, per-component sticky signatures, and explicit format-negotiation rejection.
 - Added T29 source-layout coverage for the non-Windows option table.
 - Registered T29 in `agent/run_all_tests.ps1` and documented T28/T29 in `GEMINI.md`.
 
