@@ -178,7 +178,7 @@ static int nvjpeg2k_prepare_hw_frames(AVCodecContext *avctx,
     if (ctx->hw_frames_ref && ctx->hw_sw_format == sw_format) {
         frames = (AVHWFramesContext *)ctx->hw_frames_ref->data;
         if (frames->width == width && frames->height == height)
-            return 0;
+            return av_buffer_replace(&avctx->hw_frames_ctx, ctx->hw_frames_ref);
     }
 
     frames_ref = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
@@ -198,13 +198,14 @@ static int nvjpeg2k_prepare_hw_frames(AVCodecContext *avctx,
         return ret;
     }
 
+    ret = av_buffer_replace(&avctx->hw_frames_ctx, frames_ref);
+    if (ret < 0) {
+        av_buffer_unref(&frames_ref);
+        return ret;
+    }
     av_buffer_unref(&ctx->hw_frames_ref);
     ctx->hw_frames_ref = frames_ref;
     ctx->hw_sw_format = sw_format;
-    av_buffer_unref(&avctx->hw_frames_ctx);
-    avctx->hw_frames_ctx = av_buffer_ref(frames_ref);
-    if (!avctx->hw_frames_ctx)
-        return AVERROR(ENOMEM);
 
     return 0;
 }
@@ -866,25 +867,14 @@ static int is_jp2_container(const uint8_t *data, int size)
            memcmp(data + 4, "jP  ", 4) == 0;
 }
 
-static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_size)
+static const uint8_t *find_jp2_box(const uint8_t *data, size_t size,
+                                    const char type[4], size_t *payload_size)
 {
-    size_t usize;
     size_t off = 0;
 
-    if (!data || size <= 0) {
-        *out_size = 0;
-        return data;
-    }
-    *out_size = size;
-
-    if (size >= 2 && data[0] == 0xFF && data[1] == 0x4F)
-        return data;
-    if (!is_jp2_container(data, size))
-        return data;
-
-    usize = (size_t)size;
-    while (off + 8 <= usize) {
-        size_t rem = usize - off;
+    *payload_size = 0;
+    while (size - off >= 8) {
+        size_t rem = size - off;
         uint32_t lbox = rb32(data + off);
         size_t header_len;
         size_t box_len;
@@ -911,14 +901,9 @@ static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_si
             break;
         }
 
-        if (!memcmp(data + off + 4, "jp2c", 4)) {
-            size_t payload_off = off + header_len;
-            size_t plen = box_len - header_len;
-            if (payload_off < usize && plen > 0) {
-                *out_size = (int)FFMIN(plen, (size_t)INT_MAX);
-                return data + payload_off;
-            }
-            break;
+        if (!memcmp(data + off + 4, type, 4)) {
+            *payload_size = box_len - header_len;
+            return data + off + header_len;
         }
 
         if (lbox == 0)
@@ -926,7 +911,56 @@ static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_si
 
         off += box_len;
     }
+    return NULL;
+}
+
+static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_size)
+{
+    size_t payload_size;
+    const uint8_t *payload;
+
+    *out_size = data && size > 0 ? size : 0;
+    if (!is_jp2_container(data, size))
+        return data;
+
+    payload = find_jp2_box(data, size, "jp2c", &payload_size);
+    if (payload && payload_size) {
+        *out_size = (int)payload_size;
+        return payload;
+    }
     return data;
+}
+
+static int attach_jp2_icc_profile(AVCodecContext *avctx, AVFrame *frame,
+                                  const AVPacket *pkt)
+{
+    const uint8_t *header, *colr, *profile;
+    size_t header_size, colr_size, profile_size;
+    AVFrameSideData *sd;
+    int ret;
+
+    if (!is_jp2_container(pkt->data, pkt->size))
+        return 0;
+    header = find_jp2_box(pkt->data, pkt->size, "jp2h", &header_size);
+    if (!header)
+        return 0;
+    colr = find_jp2_box(header, header_size, "colr", &colr_size);
+    /* JP2 method 2 contains a restricted ICC profile after METH, PREC and APPROX. */
+    if (!colr || colr_size < 3 + 132 || colr[0] != 2)
+        return 0;
+    profile = colr + 3;
+    profile_size = colr_size - 3;
+    if (rb32(profile) != profile_size || memcmp(profile + 36, "acsp", 4) ||
+        !rb32(profile + 128) || rb32(profile + 128) > (profile_size - 132) / 12)
+        return 0;
+
+    ret = ff_frame_new_side_data(avctx, frame, AV_FRAME_DATA_ICC_PROFILE,
+                                 profile_size, &sd);
+    if (ret < 0)
+        return ret;
+    if (sd)
+        memcpy(sd->data, profile, profile_size);
+    return 0;
 }
 
 static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int *bad_off, int *has_nlt3,
@@ -1033,15 +1067,15 @@ static int cinema_rsiz(int rsiz)
            p == AV_PROFILE_JPEG2000_DCINEMA_4K;
 }
 
-static void set_dcp_color_metadata(AVCodecContext *avctx)
+static void set_dcp_color_metadata(AVFrame *frame)
 {
     /* SMPTE ST 428-1 uses CIE XYZ with a 2.6 transfer characteristic.
      * FFmpeg represents the XYZ/YZX matrix with AVCOL_SPC_RGB. */
-    avctx->color_primaries = AVCOL_PRI_SMPTE428;
-    avctx->color_trc       = AVCOL_TRC_SMPTE428;
-    avctx->colorspace      = AVCOL_SPC_RGB;
-    avctx->color_range     = AVCOL_RANGE_JPEG;
-    avctx->chroma_sample_location = AVCHROMA_LOC_UNSPECIFIED;
+    frame->color_primaries = AVCOL_PRI_SMPTE428;
+    frame->color_trc       = AVCOL_TRC_SMPTE428;
+    frame->colorspace      = AVCOL_SPC_RGB;
+    frame->color_range     = AVCOL_RANGE_JPEG;
+    frame->chroma_location = AVCHROMA_LOC_UNSPECIFIED;
 }
 
 static enum NVColor classify_color(AVCodecContext *avctx, nvjpeg2kColorSpace_t jp2_cs,
@@ -1067,12 +1101,7 @@ static void set_color_metadata(AVCodecContext *avctx, AVFrame *frame,
 {
     /* 1. Digital Cinema XYZ: strictly SMPTE 428-1, ignore any conflicting avctx values */
     if (col == NVCOL_XYZ || frame->format == AV_PIX_FMT_XYZ12LE) {
-        set_dcp_color_metadata(avctx);
-        frame->color_primaries = avctx->color_primaries;
-        frame->color_trc       = avctx->color_trc;
-        frame->colorspace      = avctx->colorspace;
-        frame->color_range     = avctx->color_range;
-        frame->chroma_location = avctx->chroma_sample_location;
+        set_dcp_color_metadata(frame);
         return;
     }
 
@@ -1507,6 +1536,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     ret = avcodec_receive_frame(ctx->sw, frame);
     if (ret < 0)
         return ret;
+    if (frame->format == AV_PIX_FMT_XYZ12LE)
+        set_dcp_color_metadata(frame);
 
     avctx->pix_fmt = frame->format;
     avctx->width = frame->width;
@@ -1749,7 +1780,7 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     return 0;
 }
 
-static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                  int *got_frame, AVPacket *avpkt)
 {
     NVJPEG2KContext *ctx = avctx->priv_data;
@@ -1776,13 +1807,9 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
 
     parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off, &has_nlt3, &sig);
 
-    /* Apply DCP colorimetry before any early software fallback.  The GPU path
-     * reaches set_color_metadata() later, but unsupported DCP streams can
-     * leave through bad_off/NLT/other fallback branches first. */
-    if (sig.valid && sig.ncomp == 3 && sig.precision[0] == 12 && cinema_rsiz(sig.rsiz)) {
-        avctx->profile = sig.rsiz & 0x3fff;
-        set_dcp_color_metadata(avctx);
-    }
+    /* Track the current codestream profile across format changes. */
+    if (rsiz >= 0)
+        avctx->profile = rsiz & 0x3fff;
 
     if (ctx->has_unsupported_sig && sig.valid) {
         if (sig_matches(&ctx->unsupported_sig, &sig)) {
@@ -1931,8 +1958,6 @@ static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
         sticky = 1;
         goto done;
     }
-    if (cinema_rsiz(rsiz))
-        avctx->profile = rsiz & 0x3fff;
 
     ret = av_image_check_size2((int)img_info.image_width, (int)img_info.image_height,
                                avctx->max_pixels, pix_fmt, 0, avctx);
@@ -2115,6 +2140,21 @@ done:
             *got_frame = 1;
         else
             *got_frame = 0;
+    }
+    return ret;
+}
+
+static int nvjpeg2k_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+                                 int *got_frame, AVPacket *avpkt)
+{
+    int ret = nvjpeg2k_decode_packet(avctx, frame, got_frame, avpkt);
+    if (ret >= 0 && *got_frame) {
+        int metadata_ret = attach_jp2_icc_profile(avctx, frame, avpkt);
+        if (metadata_ret < 0) {
+            av_frame_unref(frame);
+            *got_frame = 0;
+            return metadata_ret;
+        }
     }
     return ret;
 }
@@ -2321,5 +2361,6 @@ const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     .close          = nvjpeg2k_decode_close,
     .flush          = nvjpeg2k_decode_flush,
     FF_CODEC_DECODE_CB(nvjpeg2k_decode_frame),
-    .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | FF_CODEC_CAP_INIT_CLEANUP,
+    .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | FF_CODEC_CAP_INIT_CLEANUP |
+                      FF_CODEC_CAP_ICC_PROFILES,
 };

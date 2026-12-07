@@ -52,6 +52,9 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 - If a test returns `0xC0000135` / `-1073741515`, classify it first as a runtime-DLL resolution failure. Re-run it from a temporary staging directory containing the executable and all `R:\install\bin\*.dll`; do not classify it as a decoder failure until the staged run has started successfully.
 - A missing `R:` drive or missing test directory is an environment failure. The runner must stop with an explicit error and must never report `0 PASSED, 0 FAILED` as if a test suite had completed.
 - Any new DLL-dependent test must be added to the runner's staging list and must be verified with the same staged launch path. The test report must record both the staging method and the exit code.
+- Capture each test's exit code immediately after execution, before staging cleanup. Report hardware-dependent skips separately from passes and treat missing required fixtures or integration scripts as failures.
+- Legacy C model tests exercise their local implementations. Use DLL, CLI, and player integration tests to establish production decoder behavior. The complete inventory and coverage limitations are recorded in `docs/jpeg2000_test_audit_2026-12-07.md`.
+- The default runner executes 39 test suites, including T45 ICC preservation. Use `-ForceRecompile` to rebuild C tests, `-IncludeLifecycle` for T32, `-IncludeSoak -SoakSeconds 120` for T38, `-IncludeBenchmark` for T43, and `-IncludeVramSoak -VramSoakSeconds 300` for T46.
 - `agent/prepare_codec_matrix.ps1` is the one-time fixture preparation tool. It creates 5-second JPEG2000 and VVC files and a 5-second AV2 remux under `samples/codec_matrix/`; it is never called by the general test runner.
 - `tests/test_t30_codec_matrix.ps1` is player-only: it verifies fixture SHA-256 values, stages the rebuilt `mpv.exe` with the complete portable DLL set, and plays the prebuilt JPEG2000, VVC and AV2 fixtures for a maximum of 5 seconds. It never invokes FFmpeg or encodes during a test. It writes `tests/results/codec_matrix/latest/latest.md` and `latest.json`.
 
@@ -82,11 +85,13 @@ powershell -ExecutionPolicy Bypass -File R:\agent\create_github_release.ps1 -Ver
 
 ---
 
-## 4. Development & Audit Rules (T01–T30)
+## 4. Development & Audit Rules (T01–T46)
 When working on decoder tasks and audit items:
+**Mandatory defect resolution.** Whenever an audit, test, diagnostic, or implementation task confirms a defect in the project, begin fixing it immediately. Reproduce it with a focused failing regression where practical, implement the correction, rebuild, and verify the regression and affected suites. Continue with the next confirmed defect until the in-scope findings are resolved. If an external dependency or required user input genuinely blocks a fix, document the reproduction, blocker, and remaining work, and continue with independent fixes.
+
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
-   - Tests belong in `R:\tests\test_t*.c` and must be executable without physical GPU access (using mock tables/loaders where applicable).
+   - GPU-independent unit tests belong in `R:\tests\test_t*.c`. Hardware integration tests may use CUDA, the production FFmpeg DLLs, or staged mpv and must report their hardware requirements.
 2. **Resource Safety & Atomicity**:
    - Never free an existing valid buffer/resource before a replacement has been successfully allocated.
    - On allocation failure (OOM or deferred CUDA async error), old buffers and metadata must remain intact.
@@ -147,6 +152,12 @@ When working on decoder tasks and audit items:
   - `tests/test_t31_cuda_d3d11_audit.ps1` — source-level CUDA–D3D11 ownership, mapped-error, shared-resource, and init-cleanup contract checks.
   - `tests/test_t32_cuda_d3d11_lifecycle.ps1` — staged CUDA–D3D11 lifecycle, frame-pool, and format-sequence smoke test; not a long-soak leak proof.
   - `tests/test_t33_cuda_d3d11_pixel_parity.ps1` — first-frame D3D11 CUDA-versus-software screenshot pixel comparison with a 1-LSB tolerance.
+  - `tests/test_t34_hw_frames_reuse.c` — production CUDA decoder frame-pool reference reuse after flush and format renegotiation.
+  - `tests/test_t36_transitions.c`, `test_t37_format_sequence.c`, `test_t40_metadata.c`, and `test_t44_flush_seek.c` — production FFmpeg API tests for CUDA/YA8 fallback transitions, reused versus fresh decoder across formats, JP2 color metadata, and repeated seek/flush. Shared helpers are in `tests/jpeg2000_api_helpers.h`.
+  - `tests/jpeg2000_extended.py` — T35 six-frame pixel parity across all nine zero-copy formats, T38 CUDA soak with process memory sampling, T39 concurrent decoder processes, T41 exact 8–16-bit grayscale samples, T42 odd-sized alpha formats, and T43 measured throughput/frame output intervals. Run it using `R:\msys64\ucrt64\bin\python.exe`; direct invocation supports the physical project path when `R:` is unavailable. T38 and T43 save JSON reports in `tests/results/jpeg2000_extended/`.
+  - T40 covers sRGB/sYCC and metadata isolation for existing ICC header-only fixtures. T45 verifies complete ICC profile preservation and next-frame isolation. T38 reports per-process VRAM when NVIDIA telemetry supplies it. T43 includes hashing and GPU download overhead.
+  - `tests/test_t45_icc_profile.c` — requires byte-exact preservation of a complete Windows sRGB ICC profile in JP2 and checks isolation from the following raw J2K frame. The initially failing regression passes after the ICC side-data fix and runs by default.
+  - `tests/test_t46_vram_soak.ps1` — PID-specific WDDM dedicated VRAM monitoring, CUDA playback and transfer evidence, and a bounded post-warmup memory range. The default duration is 300 seconds. The 120-second verification passed at 173.195 MiB throughout the sampled steady state. Reports are in `tests/results/jpeg2000_extended/t46.json` and its associated logs.
   - `agent/prepare_codec_matrix.ps1` — one-time preparation of the 5-second JPEG2000, VVC and AV2 player fixtures; not called by general tests.
   - `tests/test_t30_codec_matrix.ps1` — player-only playback test for the prepared JPEG2000, VVC and AV2 fixtures with decoder-selection and successful-completion evidence.
   - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
@@ -163,7 +174,7 @@ When working on decoder tasks and audit items:
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
   - `samples/codec_matrix/` — prebuilt 5-second JPEG2000, VVC and AV2 player fixtures plus `manifest.json`; regenerate only with `agent/prepare_codec_matrix.ps1`.
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs and verifies the complete test suite across `tests/` (T01–T33, plus T14/T15) with automated compilation, D3D11 pixel parity, and the codec matrix. T32 lifecycle stress remains an explicit opt-in test.
+  - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T46, with no T09–T11), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, and the codec matrix. T32, T38, T43, and T46 are explicit opt-in tests.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
@@ -184,7 +195,7 @@ When working on decoder tasks and audit items:
 - `release_assets_1.9.9/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
-- `docs/` — Release notes (`docs/releases/`), audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
+- `docs/` — Release notes (`docs/releases/`), decoder audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`, `docs/jpeg2000_decoder_error_fix_plan_2026-12-07.md`), full test audit and extended results (`docs/jpeg2000_test_audit_2026-12-07.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
 - `install/` — Built FFmpeg prefix binaries and libraries.
 - `mpv-build/`, `mpv-build-cuda/` — older mpv build trees.
 - `mpv-build-cuda-short/` — current active full mpv build directory; the
@@ -211,6 +222,9 @@ When working on decoder tasks and audit items:
 - Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP12LE`, `YUV444P16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
 - `GBRP12LE` is registered in `libavutil/hwcontext_cuda.c` / `hwcontext_cuda.h`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
 - Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
+- Hardware-frame pool reuse must restore `avctx->hw_frames_ctx` after `ff_get_format()` clears it. The decoder uses `av_buffer_replace()` and publishes replacement pools only after reference allocation succeeds. T34 and T44 cover this contract.
+- Apply DCP XYZ colorimetry directly to the output frame on both decoder paths so subsequent RGB frames keep independent metadata. T24 covers DCP-to-RGB transitions.
+- Preserve complete embedded JP2 ICC profiles in `AV_FRAME_DATA_ICC_PROFILE` on decoded frames, including native software fallback. T45 validates exact profile bytes and next-frame isolation.
 - Do not add `AV_CODEC_CAP_DR1` back: direct `AVHWFramesContext` allocation is intentional.
 - The native mpv D3D11 interop backend (`src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`) registers shared D3D11 textures with `cuGraphicsD3D11RegisterResource`, maps each resource for the individual CUDA copy, unmaps it before D3D11 sampling, and uses full CUDA stream synchronization. It is bound to the D3D11 display GPU; an incompatible explicit `--cuda-decode-device` is rejected instead of being ignored. The release profile uses `--gpu-api=d3d11` with `--hwdec=nvdec,d3d11va`: NVIDIA uses CUDA/NVDEC first, while AMD or a CUDA initialization failure falls through to D3D11VA.
 
@@ -227,7 +241,7 @@ When working on decoder tasks and audit items:
 - Packaging validation must verify: no `.lua` files, `libvvdec.dll` present, empty config placeholders preserved, required `mpv.conf` keys present, and every imported MinGW/FFmpeg/runtime DLL is present in the staged archive. A missing import such as `libiconv-3.dll` must fail packaging rather than be masked by copying the incompatible `libiconv-2.dll`.
 
 ## 12. Continuation Checklist for Another AI
-1. Read this file and [jpeg2000_decoder_audit_followup_2026-12-06.md](file:///R:/docs/jpeg2000_decoder_audit_followup_2026-12-06.md) before changing decoder behavior.
+1. Read this file and the decoder/test audit reports under `docs/` before changing decoder behavior. The latest complete run on 2026-12-07 passed 41 suites with all opt-ins and zero failures or skips. The subsequent T38 120-second run decoded 2880 frames with a 0.50 MiB private RAM range. The sample runner passed all 29 files, including four with expected NLT warnings.
 2. Run `git_status_all.ps1`, inspect the three repositories, and preserve unrelated user changes.
 3. Build with `build_and_test.ps1 -Target Nvjpeg` (or `-Target Ffmpeg`, `-Target Mpv`, or `-Target All` when appropriate), then use the runner and sample results as evidence.
 4. For performance claims, repeat hidden A/B tests and report medians plus run spread.
