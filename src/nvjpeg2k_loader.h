@@ -175,6 +175,13 @@ typedef CUresult (*PFN_cuCtxSynchronize)(void);
 typedef CUresult (*PFN_cuStreamCreate)(CUstream *phStream, unsigned int Flags);
 typedef CUresult (*PFN_cuStreamDestroy_v2)(CUstream hStream);
 typedef CUresult (*PFN_cuStreamSynchronize)(CUstream hStream);
+typedef CUresult (*PFN_nvjpeg_cuModuleLoadData)(void **module, const void *image);
+typedef CUresult (*PFN_nvjpeg_cuModuleGetFunction)(void **function, void *module, const char *name);
+typedef CUresult (*PFN_nvjpeg_cuModuleUnload)(void *module);
+typedef CUresult (*PFN_nvjpeg_cuLaunchKernel)(void *function,
+    unsigned int grid_x, unsigned int grid_y, unsigned int grid_z,
+    unsigned int block_x, unsigned int block_y, unsigned int block_z,
+    unsigned int shared_bytes, CUstream stream, void **params, void **extra);
 
 typedef struct NVJPEG2KFunctions {
     PFN_nvjpeg2kCreateSimple                   CreateSimple;
@@ -206,6 +213,10 @@ typedef struct NVJPEG2KFunctions {
     PFN_cuStreamCreate                         StreamCreateCU;
     PFN_cuStreamDestroy_v2                     StreamDestroyCU;
     PFN_cuStreamSynchronize                    StreamSynchronize;
+    PFN_nvjpeg_cuModuleLoadData                  ModuleLoadData;
+    PFN_nvjpeg_cuModuleGetFunction               ModuleGetFunction;
+    PFN_nvjpeg_cuModuleUnload                    ModuleUnload;
+    PFN_nvjpeg_cuLaunchKernel                    LaunchKernel;
 } NVJPEG2KFunctions;
 
 #endif /* AVCODEC_NVJPEG2K_LOADER_H */

@@ -54,7 +54,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 - Any new DLL-dependent test must be added to the runner's staging list and must be verified with the same staged launch path. The test report must record both the staging method and the exit code.
 - Capture each test's exit code immediately after execution, before staging cleanup. Report hardware-dependent skips separately from passes and treat missing required fixtures or integration scripts as failures.
 - Legacy C model tests exercise their local implementations. Use DLL, CLI, and player integration tests to establish production decoder behavior. The complete inventory and coverage limitations are recorded in `docs/jpeg2000_test_audit_2026-12-07.md`.
-- The default runner executes 39 test suites, including T45 ICC preservation. Use `-ForceRecompile` to rebuild C tests, `-IncludeLifecycle` for T32, `-IncludeSoak -SoakSeconds 120` for T38, `-IncludeBenchmark` for T43, and `-IncludeVramSoak -VramSoakSeconds 300` for T46.
+- The default runner executes 41 test suites, including T45 ICC preservation, T47 GBRP zero-copy and T48 CUDA format matrix. Use `-ForceRecompile` to rebuild C tests, `-IncludeLifecycle` for T32, `-IncludeSoak -SoakSeconds 120` for T38, `-IncludeBenchmark` for T43, and `-IncludeVramSoak -VramSoakSeconds 300` for T46.
 - `agent/prepare_codec_matrix.ps1` is the one-time fixture preparation tool. It creates 5-second JPEG2000 and VVC files and a 5-second AV2 remux under `samples/codec_matrix/`; it is never called by the general test runner.
 - `tests/test_t30_codec_matrix.ps1` is player-only: it verifies fixture SHA-256 values, stages the rebuilt `mpv.exe` with the complete portable DLL set, and plays the prebuilt JPEG2000, VVC and AV2 fixtures for a maximum of 5 seconds. It never invokes FFmpeg or encodes during a test. It writes `tests/results/codec_matrix/latest/latest.md` and `latest.json`.
 
@@ -85,9 +85,11 @@ powershell -ExecutionPolicy Bypass -File R:\agent\create_github_release.ps1 -Ver
 
 ---
 
-## 4. Development & Audit Rules (T01–T46)
+## 4. Development & Audit Rules (T01–T48)
 When working on decoder tasks and audit items:
 **Mandatory defect resolution.** Whenever an audit, test, diagnostic, or implementation task confirms a defect in the project, begin fixing it immediately. Reproduce it with a focused failing regression where practical, implement the correction, rebuild, and verify the regression and affected suites. Continue with the next confirmed defect until the in-scope findings are resolved. If an external dependency or required user input genuinely blocks a fix, document the reproduction, blocker, and remaining work, and continue with independent fixes.
+
+**Focused development tests.** During iterative work run the specific tests and directly affected regressions after each change. Reserve the entire suite and sample corpus for release preparation or broad changes requiring complete verification. T48 accepts optional format names, `--exact`, `--odd`, and `--player` for targeted checks.
 
 1. **Red-Green Testing**:
    - For confirmed defects, unit tests must fail on unpatched code and pass after the fix.
@@ -174,7 +176,7 @@ When working on decoder tasks and audit items:
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
   - `samples/codec_matrix/` — prebuilt 5-second JPEG2000, VVC and AV2 player fixtures plus `manifest.json`; regenerate only with `agent/prepare_codec_matrix.ps1`.
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
-  - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T46, with no T09–T11), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, and the codec matrix. T32, T38, T43, and T46 are explicit opt-in tests.
+  - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T48, with no T09–T11), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, and the codec matrix. T32, T38, T43, and T46 are explicit opt-in tests.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
   - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
@@ -205,7 +207,7 @@ When working on decoder tasks and audit items:
 ---
 
 ## 8. NVAPI Power Profile & Playback Testing Notes
-- **Default Power/Playback Test Sample**: Always use `R:\samples\jpeg2000\test_12bit_1min_144mbps.mkv` (`1998×1080`, `gbrp12le`, 24 fps, ~157 Mbps) for GPU power-mode, zero-copy A/B, and playback drop tests. Avoid `test_4k_30s.mkv` for VO/power-profile tests, as 4K `gbrp` upload saturates `VO: [gpu-next]` under `--no-config` and causes VO drops unrelated to `jpeg2000_nvjpeg`.
+- **Default Power/Playback Test Sample**: Use `R:\samples\jpeg2000\test_12bit_1min_144mbps.mkv` (`1998×1080`, `gbrp12le`, 24 fps, ~157 Mbps) for standard GPU power-mode and playback drop tests. The dedicated 4K `test_4k_30s.mkv` benchmark on RTX 4070 SUPER measured approximately 16.8 FPS with both output paths. See `docs/jpeg2000_gbrp_4k_zero_copy_2026-12-07.md` for the results.
 - **NVAPI DRS ownership**: FFmpeg's `nvjpeg2kdec.c` default is `nvapi_pstate=-1`, so standalone FFmpeg does not change a persistent profile. mpv owns a separate profile through `--nvapi-power=off|auto|max`; `auto` maps JPEG 2000 to mode 1 (*Prefer maximum performance*) and other codecs to mode 0 (*Adaptive*), associated with the normalized executable path and guarded by `MPV_NVAPI_RESTARTED`.
 - **First-launch isolation**: For a fresh NVAPI profile test, copy the runtime to a random directory and rename the executable too (a random folder alone is insufficient).
 - **Hidden Player & Decoder Tests**:
@@ -219,8 +221,9 @@ When working on decoder tasks and audit items:
 - **Incremental Rebuild Timestamp Gotcha**: When replacing `nvjpeg2kdec.c` with a file that has an older `LastWriteTime` than `nvjpeg2kdec.o`, update its timestamp (`touch`) before running `fast_rebuild_nvjpeg.ps1` so `make` recompiles `nvjpeg2kdec.o`.
 
 ## 9. Zero-Copy Architecture Notes
-- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP12LE`, `YUV444P16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
-- `GBRP12LE` is registered in `libavutil/hwcontext_cuda.c` / `hwcontext_cuda.h`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
+- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP`, `GBRP12LE`, `YUV444P16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
+- `GBRP` (exact 8-bit precision) and `GBRP12LE` are registered in `libavutil/hwcontext_cuda.c`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`. T47 proves six-frame 4K GBRP hardware/system-memory hash parity and zero decoder transfers in the CUDA instance.
+- The expanded CUDA frame path registers planar RGB/RGBA, grayscale, YUV 4:2:0/4:2:2/4:4:4 and YUVA containers. A lazily loaded CUDA PTX kernel aligns intermediate sample precisions in place. T48 generates valid short media and verifies RAM/CUDA hashes and transfer counters. On nvJPEG2000 0.12, 4:4:0 test streams are rejected by the SDK. Packed YA/XYZ continue to use the existing fallback. The T48 matrix report covers the verified combinations.
 - Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
 - Hardware-frame pool reuse must restore `avctx->hw_frames_ctx` after `ff_get_format()` clears it. The decoder uses `av_buffer_replace()` and publishes replacement pools only after reference allocation succeeds. T34 and T44 cover this contract.
 - Apply DCP XYZ colorimetry directly to the output frame on both decoder paths so subsequent RGB frames keep independent metadata. T24 covers DCP-to-RGB transitions.

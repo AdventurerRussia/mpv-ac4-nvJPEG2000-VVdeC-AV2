@@ -101,6 +101,9 @@ typedef struct NVJPEG2KContext {
     uint32_t               neg_width;
     uint32_t               neg_height;
     int                    neg_valid;
+    void                  *pack_module;
+    void                  *shift_kernel;
+    int                    pack_module_failed;
 
     /* Decoder-owned transfer counters, useful for proving the selected path. */
     uint64_t              dtoh_calls;
@@ -134,26 +137,96 @@ typedef struct NVJPEG2KContext {
 
 static enum AVPixelFormat nvjpeg2k_hw_sw_format(enum AVPixelFormat pix_fmt, int prec)
 {
-    /* Only enable zero-copy when the decoded sample precision matches the
-     * container depth exactly (shift == 0) and the format is registered in
-     * FFmpeg's hwcontext_cuda.c. */
+    /* The output must have the same bytes per sample as nvJPEG2000. For
+     * intermediate precision the CUDA kernel aligns samples in-place. */
     switch (pix_fmt) {
+    case AV_PIX_FMT_GBRP:
+    case AV_PIX_FMT_GBRAP:
+    case AV_PIX_FMT_GRAY8:
     case AV_PIX_FMT_YUV420P:
-    case AV_PIX_FMT_YUVA420P:
     case AV_PIX_FMT_YUV422P:
     case AV_PIX_FMT_YUV444P:
-        return prec == 8 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_YUV440P:
+    case AV_PIX_FMT_YUVA420P:
+    case AV_PIX_FMT_YUVA422P:
+    case AV_PIX_FMT_YUVA444P:
+        return prec > 0 && prec <= 8 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_GBRP10LE:
+    case AV_PIX_FMT_GBRAP10LE:
+    case AV_PIX_FMT_GRAY10LE:
     case AV_PIX_FMT_YUV420P10LE:
     case AV_PIX_FMT_YUV422P10LE:
     case AV_PIX_FMT_YUV444P10LE:
-        return prec == 10 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_YUV440P10LE:
+    case AV_PIX_FMT_YUVA420P10LE:
+    case AV_PIX_FMT_YUVA422P10LE:
+    case AV_PIX_FMT_YUVA444P10LE:
+        return prec > 8 && prec <= 10 ? pix_fmt : AV_PIX_FMT_NONE;
     case AV_PIX_FMT_GBRP12LE:
-        return prec == 12 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_GBRAP12LE:
+    case AV_PIX_FMT_GRAY12LE:
+    case AV_PIX_FMT_YUV420P12LE:
+    case AV_PIX_FMT_YUV422P12LE:
+    case AV_PIX_FMT_YUV444P12LE:
+    case AV_PIX_FMT_YUV440P12LE:
+    case AV_PIX_FMT_YUVA422P12LE:
+    case AV_PIX_FMT_YUVA444P12LE:
+        return prec > 8 && prec <= 12 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_GBRP16LE:
+    case AV_PIX_FMT_GBRAP16LE:
+    case AV_PIX_FMT_GRAY16LE:
+    case AV_PIX_FMT_YUV420P16LE:
+    case AV_PIX_FMT_YUV422P16LE:
     case AV_PIX_FMT_YUV444P16LE:
-        return prec == 16 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_YUVA420P16LE:
+    case AV_PIX_FMT_YUVA422P16LE:
+    case AV_PIX_FMT_YUVA444P16LE:
+        return prec > 8 && prec <= 16 ? pix_fmt : AV_PIX_FMT_NONE;
     default:
         return AV_PIX_FMT_NONE;
     }
+}
+
+/* A portable PTX kernel for the same mask/left-shift performed by pack_plane.
+ * Rows are addressed using the hardware frame pitch and only active samples
+ * are touched. nvJPEG2000 writes the unshifted samples on the same stream. */
+static const char nvjpeg2k_shift_ptx[] =
+    ".version 6.0\n.target sm_52\n.address_size 64\n"
+    ".visible .entry shift_plane(.param .u64 base, .param .u64 pitch, "
+    ".param .u32 width, .param .u32 height, .param .u32 bytes, "
+    ".param .u32 mask, .param .u32 shift) {\n"
+    ".reg .pred %p<4>; .reg .b32 %r<16>; .reg .b64 %rd<8>;\n"
+    "ld.param.u64 %rd0,[base]; ld.param.u64 %rd1,[pitch];\n"
+    "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
+    "ld.param.u32 %r2,[bytes]; ld.param.u32 %r3,[mask]; ld.param.u32 %r4,[shift];\n"
+    "mov.u32 %r5,%ctaid.x; mov.u32 %r6,%ntid.x; mov.u32 %r7,%tid.x;\n"
+    "mad.lo.u32 %r8,%r5,%r6,%r7; mov.u32 %r5,%ctaid.y;\n"
+    "mov.u32 %r6,%ntid.y; mov.u32 %r7,%tid.y; mad.lo.u32 %r5,%r5,%r6,%r7;\n"
+    "setp.ge.u32 %p0,%r8,%r0; setp.ge.u32 %p1,%r5,%r1; or.pred %p0,%p0,%p1;\n"
+    "@%p0 bra DONE; cvt.u64.u32 %rd2,%r5; mul.lo.u64 %rd2,%rd2,%rd1;\n"
+    "mul.wide.u32 %rd3,%r8,%r2; add.u64 %rd4,%rd0,%rd2; add.u64 %rd4,%rd4,%rd3;\n"
+    "setp.eq.u32 %p2,%r2,1; @%p2 ld.global.u8 %r9,[%rd4];\n"
+    "@!%p2 ld.global.u16 %r9,[%rd4]; and.b32 %r9,%r9,%r3; shl.b32 %r9,%r9,%r4;\n"
+    "@%p2 st.global.u8 [%rd4],%r9; @!%p2 st.global.u16 [%rd4],%r9;\n"
+    "DONE: ret; }\n";
+
+static int prepare_shift_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
+{
+    if (ctx->shift_kernel)
+        return 1;
+    if (ctx->pack_module_failed || !ctx->fn.ModuleLoadData ||
+        !ctx->fn.ModuleGetFunction || !ctx->fn.ModuleUnload || !ctx->fn.LaunchKernel)
+        return 0;
+    if (ctx->fn.ModuleLoadData(&ctx->pack_module, nvjpeg2k_shift_ptx) == CUDA_SUCCESS &&
+        ctx->fn.ModuleGetFunction(&ctx->shift_kernel, ctx->pack_module, "shift_plane") == CUDA_SUCCESS)
+        return 1;
+    if (ctx->pack_module)
+        ctx->fn.ModuleUnload(ctx->pack_module);
+    ctx->pack_module = NULL;
+    ctx->shift_kernel = NULL;
+    ctx->pack_module_failed = 1;
+    av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: CUDA sample alignment unavailable, using system-memory packing\n");
+    return 0;
 }
 
 static int nvjpeg2k_compute_pool_size(const AVCodecContext *avctx, int hw_pool_size)
@@ -1673,6 +1746,10 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
              "cuStreamDestroy_v2", (void **)&ctx->fn.StreamDestroyCU);
     load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
              "cuStreamSynchronize", (void **)&ctx->fn.StreamSynchronize);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleLoadData", (void **)&ctx->fn.ModuleLoadData);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleGetFunction", (void **)&ctx->fn.ModuleGetFunction);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleUnload", (void **)&ctx->fn.ModuleUnload);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuLaunchKernel", (void **)&ctx->fn.LaunchKernel);
 
     if (ctx->fn.GetProperty(NVJPEG2K_LIBRARY_MAJOR_VERSION, &major) != NVJPEG2K_STATUS_SUCCESS ||
         ctx->fn.GetProperty(NVJPEG2K_LIBRARY_MINOR_VERSION, &minor) != NVJPEG2K_STATUS_SUCCESS ||
@@ -1964,7 +2041,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     if (ret < 0)
         goto done;
 
-    if (ctx->hw_mode && nvjpeg2k_hw_sw_format(pix_fmt, prec) != AV_PIX_FMT_NONE) {
+    const AVPixFmtDescriptor *output_desc = av_pix_fmt_desc_get(pix_fmt);
+    int sample_shift = output_desc->comp[0].depth - prec;
+    if (ctx->hw_mode && nvjpeg2k_hw_sw_format(pix_fmt, prec) != AV_PIX_FMT_NONE &&
+        (!sample_shift || prepare_shift_kernel(avctx, ctx))) {
         enum AVPixelFormat selected;
         int need_neg = !ctx->neg_valid ||
                        ctx->neg_sw_pix_fmt != pix_fmt ||
@@ -2060,6 +2140,27 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
+    if (use_hw && sample_shift) {
+        for (uint32_t c = 0; c < ncomp; c++) {
+            CUdeviceptr base = (CUdeviceptr)(uintptr_t)pixel_data[c];
+            uint64_t pitch = pitch_arr[c];
+            uint32_t width = comp_info[c].component_width;
+            uint32_t height = comp_info[c].component_height;
+            uint32_t bytes = bpp, mask = (1u << prec) - 1, shift = sample_shift;
+            void *params[] = { &base, &pitch, &width, &height, &bytes, &mask, &shift };
+            cr = ctx->fn.LaunchKernel(ctx->shift_kernel, (width + 31) / 32, (height + 7) / 8, 1,
+                                      32, 8, 1, 0, ctx->cuda_stream, params, NULL);
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: CUDA sample alignment failed (%d)\n", (int)cr);
+                if (ctx->cuda_stream && ctx->fn.StreamSynchronize)
+                    ctx->fn.StreamSynchronize(ctx->cuda_stream);
+                else
+                    ctx->fn.CtxSynchronize();
+                ret = AVERROR_EXTERNAL;
+                goto done;
+            }
+        }
+    }
     if (!use_hw) {
         for (uint32_t c = 0; c < ncomp; c++) {
             size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
@@ -2195,6 +2296,8 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     }
 
     if (in_context) {
+        if (ctx->pack_module && ctx->fn.ModuleUnload)
+            ctx->fn.ModuleUnload(ctx->pack_module);
         if (ctx->cuda_stream && ctx->fn.StreamDestroyCU) {
             CUresult cr = ctx->fn.StreamDestroyCU(ctx->cuda_stream);
             if (cr != CUDA_SUCCESS)
