@@ -1,6 +1,6 @@
 # MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
 
-[![Build](https://img.shields.io/badge/build-2.0.0-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000/releases)
+[![Build](https://img.shields.io/badge/build-2.3.0-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/tag/v2.3.0)
 [![mpv](https://img.shields.io/badge/mpv-0.42.0--dev-orange?style=flat-square)](https://github.com/mpv-player/mpv)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-9.0.2-red?style=flat-square)](https://github.com/FFmpeg/FFmpeg/tree/release/9.0)
 [![VVdeC](https://img.shields.io/badge/VVdeC-3.4.0--dev-blue?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
@@ -16,7 +16,7 @@
 A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that combines a patched FFmpeg multimedia pipeline with four optional/custom decoding capabilities:
 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
-- **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`; it also has automatic software fallback. 12-bit Digital Cinema XYZ (`AV_PIX_FMT_XYZ12LE`) and supported RGB, YUV, grayscale and alpha layouts are available. YUV 4:4:0 support is limited to the formats provided by FFmpeg 9.0.2 (`YUV440P`, `YUV440P10` and `YUV440P12`); 16-bit YUV 4:4:0 falls back to the software JPEG 2000 decoder.
+- **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`; it also has automatic software fallback. 12-bit Digital Cinema XYZ (`AV_PIX_FMT_XYZ12LE`) and supported RGB, YUV, grayscale and alpha layouts are available. Release 2.3.0 supports verified CUDA zero-copy output for 35 planar pixel formats. Tested YUV 4:4:0 streams require software fallback with nvJPEG2000 0.12.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
@@ -51,7 +51,19 @@ retaining the ordered D3D11VA fallback for non-NVIDIA adapters.
 
 GPU support is intentionally conditional. Unknown subsampling, signed components, precisions outside 1–16, unsupported non-linear transforms and non-zero image/tile offsets fall back to the software decoder. Unsupported streams are handled using the fallback logic in `src/nvjpeg2kdec.c`; a single bad/corrupt packet is not assumed to permanently disable all GPU decoding.
 
-The 16-bit YUV 4:4:0 case deserves a specific limitation: FFmpeg 9.0.2 does not provide a standard `AV_PIX_FMT_YUV440P16*` output format. The decoder therefore does not expose 16-bit YUV 4:4:0 GPU output and uses software fallback.
+#### CUDA zero-copy output (v2.3.0)
+
+The verified GPU-resident output formats include:
+
+- Planar RGB (GBRP), RGB with alpha (GBRAP), and grayscale at 8, 10, 12, and 16 bits.
+- Planar YUV 4:2:0, 4:2:2, and 4:4:4 at 8, 10, 12, and 16 bits.
+- Planar YUV with alpha (YUVA) at the same output depths, except YUVA 4:2:0 uses 8-, 10-, and 16-bit output containers. Sources with 11- or 12-bit YUVA 4:2:0 use the 16-bit container.
+
+For intermediate sample precisions, a CUDA kernel aligns samples directly in GPU memory. Supported frames can pass from the decoder to the D3D11 renderer without a decoder-side GPU-to-CPU transfer or CPU packing step. Packed YA and XYZ continue to use their existing fallback paths. Tested 4:4:0 streams are rejected by nvJPEG2000 0.12 and fall back to software decoding. FFmpeg also lacks a standard 16-bit YUV 4:4:0 pixel format.
+
+Release verification covered 90 format/precision combinations and six odd-sized CUDA–D3D11 playback cases. Six 4K GBRP frames matched the system-memory output byte for byte. On an RTX 4070 SUPER, the tested 4K GBRP stream decoded at approximately 16.8 FPS before and after the zero-copy change.
+
+See the [v2.3.0 release notes](docs/releases/release_notes_2.3.0.md) for the full verification results.
 
 ### Fraunhofer VVdeC for H.266 / VVC
 
@@ -59,7 +71,7 @@ The 16-bit YUV 4:4:0 case deserves a specific limitation: FFmpeg 9.0.2 does not 
 
 ### VideoLAN dav2d for AV2
 
-[dav2d](https://code.videolab.org/videolab/dav2d) is integrated as `libdav2d`, statically linked into FFmpeg. It supports the formats and metadata implemented by this integration and registers an AV2 parser and common IVF, Matroska and MP4 container identifiers.
+[dav2d](https://code.videolan.org/videolan/dav2d) is integrated as `libdav2d`, statically linked into FFmpeg. It supports the formats and metadata implemented by this integration and registers an AV2 parser and common IVF, Matroska and MP4 container identifiers.
 
 Component version numbers and upstream commits should be treated as build-specific values. Exact source versions used for a release are documented in that release's notes.
 
@@ -74,6 +86,7 @@ Component version numbers and upstream commits should be treated as build-specif
 | [libplacebo](https://github.com/haasn/libplacebo) | `v7.387.0` | GPU rendering and video processing |
 | [libass](https://github.com/libass/libass) | `0.17.4` | Subtitle rendering |
 | [NVIDIA nvJPEG2000](https://developer.nvidia.com/nvjpeg2000) | `0.12.0` (`0.12.0.58`) | JPEG 2000 GPU decoder runtime (`nvjpeg2k_0.dll`) |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | `2026.12.06` | Online media playback support |
 
 FFmpeg library versions in this build: `libavcodec 63.1.102`, `libavformat 63.1.102`, `libavutil 61.1.102`, and `libswresample 7.1.102`.
 
@@ -83,7 +96,7 @@ FFmpeg library versions in this build: `libavcodec 63.1.102`, `libavformat 63.1.
 
 Ready-to-use portable packages for Windows x64 are available in the [Releases](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases) section.
 
-The naming of the downloadable archive may differ by release. The inner directory is also release-specific; inspect the archive for the exact layout of the chosen release.
+The latest release is [MPV-Andromeda v2.3.0](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/tag/v2.3.0). Download [MPV-AC4-nvJPEG2000-Windows-2.3.0-x64.zip](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/download/v2.3.0/MPV-AC4-nvJPEG2000-Windows-2.3.0-x64.zip) (76.7 MiB).
 
 ### Representative Package Layout
 
@@ -124,7 +137,7 @@ MPV-AC4-nvJPEG2000-Windows-x64/
 - `nvjpeg2k_0.dll` is loaded from the application/module directory or System32 using the Windows loader search flags implemented in `nvjpeg2kdec.c`; `nvcuda.dll` is loaded from System32.
 - No CUDA toolkit is needed at build time. nvJPEG2000 is a runtime dependency.
 - The nvJPEG2000 library version is checked using `nvjpeg2kGetProperty`; runtime initialization requires nvJPEG2000 0.8 or newer.
-- Device memory uses CUDA pitched allocation or falls back to ordinary CUDA allocation. Pinned host staging is used for copies back to FFmpeg frames.
+- Device memory uses CUDA pitched allocation or falls back to ordinary CUDA allocation. Supported CUDA hardware frames are decoded directly into GPU memory. Pinned host staging is used when system-memory output is required.
 - CUDA context switching is tracked and prior contexts are restored only where the decoder changed them.
 - Supported output formats are limited to the formats declared in `nvjpeg2k_pix_fmts` and by stream/component characteristics.
 - Dynamic stream transitions require a new FFmpeg frame allocation and downstream reconfiguration; this is supported for changing supported dimensions, formats and component layouts, subject to the fallback rules above.
@@ -147,9 +160,9 @@ The companion mpv integration is provided by `patches/mpv-0.42.0-nvapi-power-pro
 It adds `--nvapi-power=off|auto|max` (default `off`). In `auto` mode, JPEG 2000
 selects Prefer Maximum Performance and other codecs select Adaptive. The player
 uses an executable-owned profile and a one-shot `MPV_NVAPI_RESTARTED` guard when
-the profile must be activated by restarting mpv. The player-owned policy is
-separate from the FFmpeg decoder option and should be tested on the current
-1.9.2 runtime bundle.
+the profile must be activated by restarting mpv. The portable v2.3.0 package enables
+`nvapi-power=auto` in `mpv/mpv.conf`. The player-owned policy is independent of the
+FFmpeg decoder option.
 
 ### VVdeC
 
