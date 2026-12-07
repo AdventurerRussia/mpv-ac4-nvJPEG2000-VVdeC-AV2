@@ -2,6 +2,11 @@
 
 ### Bug Fixes
 
+#### JPEG 2000 NLT marker parsing
+
+- Fixed NLT marker pre-scanning in `nvjpeg2kdec` to parse the 16-bit `Cnlt` field and inspect every `Cnlt/Tnlt/BDnlt` record.
+- Prevented a component-index byte from being mistaken for NLT Type 3, avoiding incorrect software-fallback selection for affected JPEG 2000 streams.
+
 #### CUDA–D3D11 interop error handling
 
 - Fixed the CUDA–D3D11 transfer error path so a failed external wait cannot report success and leave a D3D11 resource mapped.
