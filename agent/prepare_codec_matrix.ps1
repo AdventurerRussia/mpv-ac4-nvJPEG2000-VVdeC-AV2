@@ -1,3 +1,5 @@
+param([string]$OutputDirectory = '')
+
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -12,7 +14,11 @@ if (-not (Test-Path -LiteralPath $installBin)) {
 }
 $projectFfmpeg = Join-Path $installBin 'ffmpeg.exe'
 $projectFfprobe = Join-Path $installBin 'ffprobe.exe'
-$fixtureRoot = Join-Path $projectRoot 'samples\codec_matrix'
+$fixtureRoot = if ($OutputDirectory) {
+    [IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    Join-Path $projectRoot 'samples\codec_matrix'
+}
 $av2Source = Join-Path $projectRoot 'samples\av2\test_av2_10s.ivf'
 $duration = 5.0
 $frameRate = 30
@@ -72,7 +78,7 @@ function Test-FixtureDuration {
         [Globalization.CultureInfo]::InvariantCulture
     )
     $actualCodec = [string]$json.streams[0].codec_name
-    if ($actualDuration -lt ($duration - 0.05) -or $actualDuration -gt ($duration + 0.05)) {
+    if ($actualDuration -lt ($duration - 0.05) -or $actualDuration -gt $duration) {
         throw ("{0} has duration {1:F3}s; expected {2:F1}s" -f $Path, $actualDuration, $duration)
     }
     if ($actualCodec -ne $ExpectedCodec) {

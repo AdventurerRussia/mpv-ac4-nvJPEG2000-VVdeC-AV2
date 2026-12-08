@@ -67,7 +67,11 @@ $filesToSync = @(
     'agent/create_github_release.ps1',
     'agent/build_and_test.ps1',
     'agent/verify_runtime_dlls.ps1',
-    'agent/git_status_all.ps1'
+    'agent/git_status_all.ps1',
+    'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
+    'patches/mpv-0.42.0-libvvdec-priority.patch',
+    'patches/mpv-0.42.0-nvapi-power-profile.patch',
+    'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch'
 )
 
 foreach ($relativePath in $filesToSync) {
@@ -99,7 +103,12 @@ if ($Version) {
     }
 }
 
-Invoke-MirrorGit @('diff', '--check') | Out-Null
+# A unified patch represents an empty context line with one leading space.
+# When the patch file itself is changed, Git's outer diff reports those
+# required prefix spaces as trailing whitespace.  The patch-chain test already
+# validates every unified patch by applying it to a clean source tree, so keep
+# diff --check focused on ordinary project files here.
+Invoke-MirrorGit @('diff', '--check', '--', '.', ':(exclude)patches/*.patch') | Out-Null
 $status = Invoke-MirrorGit @('status', '--short')
 if (-not $status) {
     Write-Host 'Mirror is already clean; nothing to commit.' -ForegroundColor Green
@@ -122,6 +131,10 @@ $stagePaths = @(
     'agent/build_and_test.ps1',
     'agent/verify_runtime_dlls.ps1',
     'agent/git_status_all.ps1',
+    'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
+    'patches/mpv-0.42.0-libvvdec-priority.patch',
+    'patches/mpv-0.42.0-nvapi-power-profile.patch',
+    'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
     'src/nvjpeg2kdec.c',
     'src/nvjpeg2k_loader.h',
     'src/nvjpeg2k_pack.h',

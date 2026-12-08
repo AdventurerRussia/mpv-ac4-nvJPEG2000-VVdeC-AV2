@@ -54,7 +54,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 - Any new DLL-dependent test must be added to the runner's staging list and must be verified with the same staged launch path. The test report must record both the staging method and the exit code.
 - Capture each test's exit code immediately after execution, before staging cleanup. Report hardware-dependent skips separately from passes and treat missing required fixtures or integration scripts as failures.
 - Legacy C model tests exercise their local implementations. Use DLL, CLI, and player integration tests to establish production decoder behavior. The complete inventory and coverage limitations are recorded in `docs/jpeg2000_test_audit_2026-12-07.md`.
-- The default runner executes 41 test suites, including T45 ICC preservation, T47 GBRP zero-copy and T48 CUDA format matrix. Use `-ForceRecompile` to rebuild C tests, `-IncludeLifecycle` for T32, `-IncludeSoak -SoakSeconds 120` for T38, `-IncludeBenchmark` for T43, and `-IncludeVramSoak -VramSoakSeconds 300` for T46.
+- The default runner executes 41 test suites, including T45 ICC preservation, T47 GBRP zero-copy and T48 CUDA format matrix. The four opt-in suites bring the total to 45. Use `-ForceRecompile` to rebuild C tests, `-IncludeLifecycle` for T32, `-IncludeSoak -SoakSeconds 120` for T38, `-IncludeBenchmark` for T43, and `-IncludeVramSoak -VramSoakSeconds 300` for T46.
 - `agent/prepare_codec_matrix.ps1` is the one-time fixture preparation tool. It creates 5-second JPEG2000 and VVC files and a 5-second AV2 remux under `samples/codec_matrix/`; it is never called by the general test runner.
 - `tests/test_t30_codec_matrix.ps1` is player-only: it verifies fixture SHA-256 values, stages the rebuilt `mpv.exe` with the complete portable DLL set, and plays the prebuilt JPEG2000, VVC and AV2 fixtures for a maximum of 5 seconds. It never invokes FFmpeg or encodes during a test. It writes `tests/results/codec_matrix/latest/latest.md` and `latest.json`.
 
@@ -70,7 +70,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 - `agent/sync_release_repo.ps1 -Version <version>` synchronizes the mirror's `GEMINI.md`, release helpers, nvJPEG2000 sources/patch, and release notes, then prints the mirror status. It never commits or pushes unless `-Commit` or `-Push` is explicitly supplied; `-Push` requires `-Commit`.
 - `agent/create_github_release.ps1 -Version <version>` creates the GitHub release and uploads the validated archive using the Git Credential Manager token. It is create-only by default; use `-Overwrite` only when replacing an existing release asset is intentional. Use `-DryRun` to validate the plan without reading credentials or contacting GitHub.
 - Do not run the GitHub uploader before the archive name, release notes, test result, and mirror status have been checked. GitHub's generated source archives are sufficient; never upload a separate source ZIP.
-- The root `agent/` directory contains only supported entry points. Historical one-off AC-4, `mpv-portable`, and old packaging helpers were removed; do not recreate hardcoded ad-hoc scripts there. Put temporary diagnostics in `tests/results/` or `tmp/` and promote them only when they become repeatable tools.
+- The root `agent/` directory contains only supported entry points. Historical one-off `mpv-portable` and old packaging helpers were removed; do not recreate hardcoded ad-hoc scripts there. Put temporary diagnostics in `tests/results/` or `tmp/` and promote them only when they become repeatable tools.
 
 Recommended release flow:
 
@@ -162,14 +162,6 @@ When working on decoder tasks and audit items:
   - `tests/test_t46_vram_soak.ps1` — PID-specific WDDM dedicated VRAM monitoring, CUDA playback and transfer evidence, and a bounded post-warmup memory range. The default duration is 300 seconds. The 120-second verification passed at 173.195 MiB throughout the sampled steady state. Reports are in `tests/results/jpeg2000_extended/t46.json` and its associated logs.
   - `agent/prepare_codec_matrix.ps1` — one-time preparation of the 5-second JPEG2000, VVC and AV2 player fixtures; not called by general tests.
   - `tests/test_t30_codec_matrix.ps1` — player-only playback test for the prepared JPEG2000, VVC and AV2 fixtures with decoder-selection and successful-completion evidence.
-  - `tests/ac4_eval/` — AC-4 decoder evaluation & regression suite:
-    - `tests/ac4_eval/tools/` — Test harness (`ac4h.c`/`ac4h.exe`), analyzer (`ac4_analyze.py`), fuzzer (`fuzz_driver.py`), stimulus generator/checker (`gen_stimuli.py`, `check_stimuli.py`), DEE/P10 runners (`run_dee_matrix.py`, `run_p1b.py`, `run_p10.py`).
-    - `tests/ac4_eval/stimuli_6ch/` — Generated 6ch test stimuli + `manifest.json`.
-    - `tests/ac4_eval/dee_corpus/` — 19 Dolby Encoding Engine (DEE 5.2.1) AC-4 IMS test streams.
-    - `tests/ac4_eval/player_copy/` — Isolated copy of `MPV PLAYER AC-4/` for destructive/IPC tests.
-    - `tests/ac4_eval/oxideav_ref/` — `oxideav-ac4` Rust reference crate + `ref_decode`/`ref_encode` examples for P10 differential tests.
-    - `tests/ac4_eval/baseline.json` — Golden PCM SHA256 hashes for regression checks.
-    - `tests/ac4_eval/results/<YYYYMMDD_HHMM>/` — Raw test logs, crash artifacts (`crashes/`), and `REPORT.md`.
 - `samples/` — Test media files:
   - `samples/jpeg2000/` — J2K/JP2 box test files (`sample_colr_*.jp2`, `sample_nlt*.jp2`, `seq_*.j2k`), video streams (`test_*.mkv`), and `zc_10s/` (9 10-second zero-copy format verification streams).
   - `samples/ac4/` — Dolby AC-4 / Atmos audio streams and test videos (`.mp4`, `.ts`, `.wav`).
