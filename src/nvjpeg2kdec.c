@@ -1202,10 +1202,11 @@ static int is_jp2_container(const uint8_t *data, int size)
            memcmp(data + 4, "jP  ", 4) == 0;
 }
 
-static const uint8_t *find_jp2_box(const uint8_t *data, size_t size,
-                                    const char type[4], size_t *payload_size)
+static const uint8_t *find_jp2_box_next(const uint8_t *data, size_t size,
+                                          size_t *cursor, const char type[4],
+                                          size_t *payload_size)
 {
-    size_t off = 0;
+    size_t off = *cursor;
 
     *payload_size = 0;
     while (size - off >= 8) {
@@ -1236,17 +1237,25 @@ static const uint8_t *find_jp2_box(const uint8_t *data, size_t size,
             break;
         }
 
-        if (!memcmp(data + off + 4, type, 4)) {
+        off += box_len;
+        if (!memcmp(data + off - box_len + 4, type, 4)) {
             *payload_size = box_len - header_len;
-            return data + off + header_len;
+            *cursor = (lbox == 0) ? size : off;
+            return data + off - box_len + header_len;
         }
 
         if (lbox == 0)
             break; /* Last box in file */
-
-        off += box_len;
     }
+    *cursor = size;
     return NULL;
+}
+
+static const uint8_t *find_jp2_box(const uint8_t *data, size_t size,
+                                    const char type[4], size_t *payload_size)
+{
+    size_t cursor = 0;
+    return find_jp2_box_next(data, size, &cursor, type, payload_size);
 }
 
 static const uint8_t *find_codestream(const uint8_t *data, int size, int *out_size)
@@ -1270,7 +1279,7 @@ static int attach_jp2_icc_profile(AVCodecContext *avctx, AVFrame *frame,
                                   const AVPacket *pkt)
 {
     const uint8_t *header, *colr, *profile;
-    size_t header_size, colr_size, profile_size;
+    size_t header_size, colr_size, profile_size, cursor = 0;
     AVFrameSideData *sd;
     int ret;
 
@@ -1279,22 +1288,24 @@ static int attach_jp2_icc_profile(AVCodecContext *avctx, AVFrame *frame,
     header = find_jp2_box(pkt->data, pkt->size, "jp2h", &header_size);
     if (!header)
         return 0;
-    colr = find_jp2_box(header, header_size, "colr", &colr_size);
-    /* JP2 method 2 contains a restricted ICC profile after METH, PREC and APPROX. */
-    if (!colr || colr_size < 3 + 132 || colr[0] != 2)
-        return 0;
-    profile = colr + 3;
-    profile_size = colr_size - 3;
-    if (rb32(profile) != profile_size || memcmp(profile + 36, "acsp", 4) ||
-        !rb32(profile + 128) || rb32(profile + 128) > (profile_size - 132) / 12)
-        return 0;
+    while ((colr = find_jp2_box_next(header, header_size, &cursor, "colr", &colr_size)) != NULL) {
+        /* JP2 method 2 contains a restricted ICC profile after METH, PREC and APPROX. */
+        if (colr_size < 3 + 132 || colr[0] != 2)
+            continue;
+        profile = colr + 3;
+        profile_size = colr_size - 3;
+        if (rb32(profile) != profile_size || memcmp(profile + 36, "acsp", 4) ||
+            !rb32(profile + 128) || rb32(profile + 128) > (profile_size - 132) / 12)
+            continue;
 
-    ret = ff_frame_new_side_data(avctx, frame, AV_FRAME_DATA_ICC_PROFILE,
-                                 profile_size, &sd);
-    if (ret < 0)
-        return ret;
-    if (sd)
-        memcpy(sd->data, profile, profile_size);
+        ret = ff_frame_new_side_data(avctx, frame, AV_FRAME_DATA_ICC_PROFILE,
+                                     profile_size, &sd);
+        if (ret < 0)
+            return ret;
+        if (sd)
+            memcpy(sd->data, profile, profile_size);
+        return 0;
+    }
     return 0;
 }
 
@@ -1523,8 +1534,8 @@ static void set_color_metadata(AVCodecContext *avctx, AVFrame *frame,
         return;
     }
 
-    /* 2. Monochrome / Gray */
-    if (ncomp == 1) {
+    /* 2. Monochrome / Gray (1-component Gray or 2-component Gray+Alpha) */
+    if (ncomp == 1 || ncomp == 2) {
         frame->colorspace      = AVCOL_SPC_UNSPECIFIED;
         frame->color_range     = (avctx->color_range != AVCOL_RANGE_UNSPECIFIED) ?
                                  avctx->color_range : AVCOL_RANGE_JPEG;
@@ -1911,6 +1922,7 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     int ret;
 
     *got_frame = 0;
+    av_buffer_unref(&avctx->hw_frames_ctx);
 
     if (!ctx->sw) {
         codec = avcodec_find_decoder_by_name("jpeg2000");
@@ -2323,8 +2335,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     nvjpeg2kImageInfo_t img_info;
     nvjpeg2kImageComponentInfo_t comp_info[MAX_COMPONENTS];
     nvjpeg2kImage_t decoded_img;
-    void *pixel_data[MAX_COMPONENTS];
-    size_t pitch_arr[MAX_COMPONENTS];
+    void *pixel_data[MAX_COMPONENTS] = { NULL };
+    size_t pitch_arr[MAX_COMPONENTS] = { 0 };
     int plane_map[MAX_COMPONENTS] = { 0, 1, 2, 3 };
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
     int use_hw = 0, decode_pending = 0;
@@ -2550,6 +2562,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             } else {
                 use_hw = 1;
                 avctx->pix_fmt = AV_PIX_FMT_CUDA;
+                avctx->bits_per_raw_sample = prec;
                 ff_thread_finish_setup(avctx);
                 ret = av_hwframe_get_buffer(ctx->hw_frames_ref, frame, 0);
                 if (ret < 0) {
@@ -2561,6 +2574,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                        "nvjpeg2k: using CUDA frame planes for %ux%u\n",
                        img_info.image_width, img_info.image_height);
             }
+        } else {
+            av_buffer_unref(&avctx->hw_frames_ctx);
         }
     } else {
         ctx->neg_valid = 0;
@@ -3016,6 +3031,9 @@ static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
     dst_ctx->neg_selected   = src_ctx->neg_selected;
     dst_ctx->neg_width      = src_ctx->neg_width;
     dst_ctx->neg_height     = src_ctx->neg_height;
+    dst_ctx->unsupported_sig     = src_ctx->unsupported_sig;
+    dst_ctx->has_unsupported_sig = src_ctx->has_unsupported_sig;
+    dst_ctx->force_sw            = src_ctx->force_sw;
     return 0;
 }
 

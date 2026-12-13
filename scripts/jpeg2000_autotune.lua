@@ -3,8 +3,9 @@
 -- The tuner runs before mpv opens the current file.  It uses the bundled
 -- FFmpeg tools to measure a short CUDA/null-output decode at a small set of
 -- thread counts, then applies the fastest result to mpv's hwdec-threads
--- option.  Results are cached per file, stream signature, GPU/driver and
--- decoder toolchain so normal playback is immediate after the first probe.
+-- option.  Results are cached per JPEG 2000 stream profile (resolution, pixel
+-- format, bit depth), GPU/driver and decoder toolchain so similar videos
+-- reuse the tuned thread count immediately without storing file paths.
 -- During a probe it shows an ASS report with progress, zero-copy evidence and
 -- sampled NVIDIA utilization/power telemetry.
 
@@ -13,7 +14,7 @@ local msg = require "mp.msg"
 local utils = require "mp.utils"
 local options = require "mp.options"
 
-local CACHE_VERSION = 6
+local CACHE_VERSION = 7
 local PROBE_MARKER = "nvjpeg2k-autotune-gpu-ready"
 
 local o = {
@@ -1253,7 +1254,8 @@ local function read_cache_file(path)
     local raw = file:read("*a")
     file:close()
     local parsed = utils.parse_json(raw or "")
-    if type(parsed) ~= "table" or type(parsed.entries) ~= "table" then
+    if type(parsed) ~= "table" or parsed.version ~= CACHE_VERSION
+        or type(parsed.entries) ~= "table" then
         return nil
     end
     return parsed
@@ -1336,9 +1338,14 @@ local function toolchain_token(ffmpeg, ffprobe)
     return table.concat(parts, ",")
 end
 
-local function cache_key(path, stream, ffmpeg, ffprobe)
+local function stream_profile_token(stream)
     local pix_fmt = tostring(stream.pix_fmt or "unknown")
     local bits = tostring(stream.bits_per_raw_sample or "")
+    return tostring(stream.width or "") .. "x" .. tostring(stream.height or "")
+        .. ":" .. pix_fmt .. ":" .. bits
+end
+
+local function cache_key(stream, ffmpeg, ffprobe)
     local version = mp.get_property("mpv-version", "unknown")
     local decoder_info = toolchain_token(ffmpeg, ffprobe)
     local candidates = table.concat(parse_candidates(o.candidates), ",")
@@ -1347,12 +1354,7 @@ local function cache_key(path, stream, ffmpeg, ffprobe)
         get_gpu_signature(),
         version,
         decoder_info,
-        path,
-        "file=" .. file_token(path),
-        tostring(stream.width or ""),
-        tostring(stream.height or ""),
-        pix_fmt,
-        bits,
+        stream_profile_token(stream),
         "probe=" .. frame_count() .. ":" .. candidates .. ":"
             .. probe_repeat_count() .. ":" .. selection_margin_fraction(),
     }, "|")
@@ -1393,7 +1395,7 @@ local function cache_lookup(data, key)
     return nil
 end
 
-local function cache_store(data, key, threads, fps, stream, path, zero_copy)
+local function cache_store(data, key, threads, fps, stream, zero_copy)
     local entries = data.entries or {}
     for index = #entries, 1, -1 do
         if entries[index].key == key then
@@ -1404,10 +1406,10 @@ local function cache_store(data, key, threads, fps, stream, path, zero_copy)
         key = key,
         threads = threads,
         fps = fps,
-        path = path,
         width = stream.width,
         height = stream.height,
         pix_fmt = stream.pix_fmt,
+        bits_per_raw_sample = stream.bits_per_raw_sample,
         zero_copy = zero_copy or "unknown",
         updated = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         updated_unix = os.time(),
@@ -1419,7 +1421,7 @@ local function cache_store(data, key, threads, fps, stream, path, zero_copy)
     data.entries = entries
 end
 
-local function cache_store_failure(data, key, stream, path, reason)
+local function cache_store_failure(data, key, stream, reason)
     local entries = data.entries or {}
     for index = #entries, 1, -1 do
         if entries[index].key == key then
@@ -1431,10 +1433,10 @@ local function cache_store_failure(data, key, stream, path, reason)
         failed = true,
         threads = math.floor(tonumber(o.fallback_threads) or 4),
         reason = tostring(reason or "probe failed"),
-        path = path,
         width = stream.width,
         height = stream.height,
         pix_fmt = stream.pix_fmt,
+        bits_per_raw_sample = stream.bits_per_raw_sample,
         updated = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         updated_unix = os.time(),
     }
@@ -1705,7 +1707,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
 
         local latest = load_cache(cache_file)
         if #results == 0 then
-            cache_store_failure(latest, key, stream, path, last_failure)
+            cache_store_failure(latest, key, stream, last_failure)
             save_cache(cache_file, latest)
             apply_fallback(hook, my_session, last_failure)
             return
@@ -1727,7 +1729,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
         end
 
         if complete then
-            cache_store(latest, key, best.threads, best.fps, stream, path, report_state.zero_copy)
+            cache_store(latest, key, best.threads, best.fps, stream, report_state.zero_copy)
             save_cache(cache_file, latest)
         else
             msg.warn("jpeg2000-autotune: probe set incomplete; applying the best temporary result without a positive cache entry")
@@ -1800,6 +1802,9 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
         end
 
         run_async(args, math.min(timeout_seconds(), remaining), function(spawned, result, error_string, elapsed, timed_out)
+            if my_session ~= session or active_hook ~= hook then
+                return
+            end
             if elapsed and elapsed > 0 then
                 local estimate = tonumber(report_state.probe_estimate) or elapsed
                 report_state.probe_estimate = math.max(1, estimate * 0.5 + elapsed * 0.5)
@@ -1904,7 +1909,7 @@ local function start_autotune(hook, my_session, path)
         report_state.gpu = gpu_signature or "NVIDIA detected"
         update_report()
 
-        local key = cache_key(path, stream, ffmpeg, ffprobe)
+        local key = cache_key(stream, ffmpeg, ffprobe)
         local cache_file = cache_path()
         local data = load_cache(cache_file)
         local cached = cache_lookup(data, key)
@@ -1929,7 +1934,8 @@ local function start_autotune(hook, my_session, path)
             return
         end
 
-        msg.info("jpeg2000-autotune: no cache entry for " .. path .. "; measuring GPU thread counts")
+        msg.info("jpeg2000-autotune: no cache entry for profile "
+            .. stream_profile_token(stream) .. "; measuring GPU thread counts")
         start_measurements(hook, my_session, path, stream, ffmpeg, key)
     end
 
