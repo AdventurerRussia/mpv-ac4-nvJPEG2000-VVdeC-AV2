@@ -3,7 +3,8 @@ param(
     [string]$Target = 'Nvjpeg',
     [switch]$SkipTests,
     [switch]$SkipSamples,
-    [switch]$ForceRecompileTests
+    [switch]$ForceRecompileTests,
+    [string]$OnlyTests = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,9 @@ if (-not $SkipTests) {
     $testArguments = @()
     if ($ForceRecompileTests) {
         $testArguments += '-ForceRecompile'
+    }
+    if ($OnlyTests) {
+        $testArguments += @('-Only', $OnlyTests)
     }
     Invoke-ProjectScript $testRunner $testArguments
 } else {

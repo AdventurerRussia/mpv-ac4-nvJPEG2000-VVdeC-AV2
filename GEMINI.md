@@ -62,9 +62,41 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 
 ### Reusable Automation (Mandatory Entry Points)
 
+- `agent/doctor.ps1` is the read-only development environment diagnostic. It mounts and validates `R:\`, checks the toolchain/runtime inventory, reports Git working-tree state, and warns when deployed FFmpeg/mpv binaries are older than the tracked source inputs. Use `-Release` or `-RequireNvidia` to make those checks required; use `-ReportPath` for a JSON report.
+- `agent/dev.ps1` is the short development workflow entry point. `-Task Doctor` runs the environment diagnostic and repository status; `-Task IterateNvjpeg` performs one incremental decoder build/deploy plus a short FFmpeg/mpv smoke; `-Task QuickNvjpeg` performs the incremental decoder rebuild and a focused regression set; `-Task Changed` maps dirty FFmpeg/mpv files to the affected build and test scope. Add `-IncludeSamples` when the sample corpus is part of the check, and `-NoBuild` when only test selection is wanted. Each workflow writes a transcript under `logs/dev/` unless `-NoTranscript` is supplied.
 - `agent/project_preflight.ps1` is the read-only environment gate. Run it before a build or release; use `-Release -Version <version>` for release-specific checks and `-RequireNvidia` only for hardware-required work. A failed preflight blocks further actions.
-- `agent/build_and_test.ps1 -Target Nvjpeg|Ffmpeg|Mpv|All` is the unified build entry point. It selects the current short mpv build tree, uses `msys.ps1`, runs the regression suite including the player-only 5-second T30 codec matrix, and verifies samples unless explicitly skipped. Run `agent/prepare_codec_matrix.ps1` separately when fixtures need to be regenerated. Do not use the older standalone shell wrappers when a current Windows build is required.
+- `agent/build_and_test.ps1 -Target Nvjpeg|Ffmpeg|Mpv|All` is the unified build entry point. It selects the current short mpv build tree, uses `msys.ps1`, runs the regression suite including the player-only 5-second T30 codec matrix, and verifies samples unless explicitly skipped. Use `-OnlyTests T24,T45,T48` for a focused test selection while iterating. Run `agent/prepare_codec_matrix.ps1` separately when fixtures need to be regenerated. Do not use the older standalone shell wrappers when a current Windows build is required.
+- `agent/run_all_tests.ps1 -Only T24,T45,T48` keeps the default complete suite unchanged while allowing targeted C, integration, extended, and matrix tests during development. Selectors accept `T24`, `T24,T45`, or a full test script name such as `test_t24_xyz12_colorimetry`.
+- `agent/iterate_nvjpeg.ps1` is the shortest decoder feedback loop. It uses `fast_rebuild_nvjpeg.ps1`, deploys only the requested target (`-Target Ffmpeg|Player|Both`), and runs a bounded hidden smoke test. Use `-NoBuild` to test already deployed binaries, `-PlayerGpu` for the D3D11 presentation path, and `-KeepLogs` to preserve the smoke logs.
 - `agent/verify_runtime_dlls.ps1` recursively audits PE imports with `objdump.exe` and reports unresolved non-system DLLs before a player or package is launched. Use it against `R:\MPV PLAYER AC-4\mpv.exe` after a build and against a release staging directory before upload.
+- `agent/docs.ps1` and `agent/doc_tool.py` are the local documentation entry points. They download official NVIDIA nvJPEG2000 HTML, optionally perform a bounded same-site crawl, convert PDFs into page-marked Markdown/text/JSON, build a compact `index.json`/`chunks.jsonl` search index, and print focused context without opening every source page manually. The wrapper selects the bundled Python runtime when `pypdf`, `pdfplumber`, or `lxml` is needed.
+- **Documentation source policy:** use `docs/vendor/nvidia_nvjpeg2k_v0.12/` as the authority for current decoder and encoder behavior, signatures, limits, and implementation decisions. Keep `docs/vendor/nvidia_nvjpeg2k_hidden_v0.8.1/` and `docs/vendor/nvidia_nvjpeg2k_cuda1122_v0.2.0/` separate; they are historical API/ABI references only and must not be merged into the current 0.12 index or used to override it.
+- **Documentation refresh commands:**
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File R:\agent\docs.ps1 `
+      -Task Fetch -SetName nvjpeg2k
+
+    powershell -ExecutionPolicy Bypass -File R:\agent\docs.ps1 `
+      -Task Fetch -SetName nvjpeg2k_hidden_081
+
+    powershell -ExecutionPolicy Bypass -File R:\agent\docs.ps1 `
+      -Task Fetch -SetName nvjpeg2k_archive_020 -Crawl
+    ```
+    The supported set names are `nvjpeg2k`, `nvjpeg2k_hidden_081`, and
+    `nvjpeg2k_archive_020`. Do not use `-Crawl` for `nvjpeg2k_hidden_081`:
+    its old pages link into the current documentation root and would pull
+    unrelated 0.12 pages into the historical set.
+- **Documentation search:** search the current set first, then search a historical set explicitly when investigating compatibility or API evolution:
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File R:\agent\docs.ps1 `
+      -Task Search -InputPath R:\docs\vendor\nvidia_nvjpeg2k_v0.12 `
+      -Query "nvjpeg2kDecodeImage" -Limit 5
+
+    powershell -ExecutionPolicy Bypass -File R:\agent\docs.ps1 `
+      -Task Search -InputPath R:\docs\vendor\nvidia_nvjpeg2k_hidden_v0.8.1 `
+      -Query "nvjpeg2kDecodeImage" -Limit 5
+    ```
+- The current NVIDIA nvJPEG2000 documentation is published as HTML; the documentation audit did not find a separate official nvJPEG2000 PDF. If a CUDA/vendor PDF is obtained later, use `agent/docs.ps1 -Task ConvertPdf` before indexing it, preserve the page markers, and record its source and version separately from the nvJPEG2000 HTML sets. Consult `docs/vendor/nvidia_nvjpeg2k_catalog.md` before adding another NVIDIA source.
 - `agent/git_status_all.ps1` prints branch, dirty-state, upstream divergence, and HEAD for FFmpeg, mpv, and the release mirror. Run it before editing or publishing so unrelated user changes are preserved.
 - `agent/prepare_release.ps1 -Version <version>` is the preferred release preparation entry point. It runs preflight, the complete regression runner, JPEG 2000 sample verification, and the standard ZIP packager. `-SkipTests` and `-SkipSamples` are explicit exceptions and must be reported.
 - `agent/sync_release_repo.ps1 -Version <version>` synchronizes the mirror's `GEMINI.md`, release helpers, nvJPEG2000 sources/patch, and release notes, then prints the mirror status. It never commits or pushes unless `-Commit` or `-Push` is explicitly supplied; `-Push` requires `-Commit`.
@@ -128,9 +160,9 @@ When working on decoder tasks and audit items:
 - Inside the ZIP archive, the top-level directory MUST NOT contain the version number; it must ALWAYS be statically named:
   `MPV-AC4-nvJPEG2000-Windows-x64/`
 - All player distribution files must be placed inside this `MPV-AC4-nvJPEG2000-Windows-x64/` folder.
-- The player distribution must be clean: strictly no user scripts (`.lua`) or temporary files.
-- Placeholders for user storage MUST be included as empty directories: `fonts/`, `mpv/`, `scripts/`, `script-opts/`, `shaders/`.
-- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested automatic NVIDIA/AMD D3D11 profile.
+- The player distribution must be clean: no unapproved user scripts (`.lua`) or temporary files. The reviewed first-party `scripts/jpeg2000_autotune.lua` is included in the executable-directory `scripts/` folder, which mpv auto-loads.
+- Placeholders for user storage MUST be included as empty directories: `fonts/`, `script-opts/`, and `shaders/`. The root `scripts/` directory is retained and contains only the reviewed JPEG 2000 autotuner; `mpv/` contains the portable configuration.
+- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested automatic NVIDIA/AMD D3D11 profile. The executable-directory `scripts/` folder is loaded automatically; do not add a second explicit `script=` entry for the bundled autotuner.
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - `yt-dlp.exe` must always be checked and updated to the latest available upstream version (`yt-dlp -U`) before packaging.
 - Temporary build or decoder directories like `DECODIR` must never be included.
@@ -168,15 +200,19 @@ When working on decoder tasks and audit items:
   - `samples/av2/` — AV2 test streams (`avm_bus_352x288.ivf`, `test_av2_10s.ivf`, `test_av2_10s.mkv`, `test_av2_10s.mp4`).
   - `samples/codec_matrix/` — prebuilt 5-second JPEG2000, VVC and AV2 player fixtures plus `manifest.json`; regenerate only with `agent/prepare_codec_matrix.ps1`.
 - `agent/` — Automation scripts, developer tools, and packaging scripts:
+  - `agent/doctor.ps1` — Read-only development environment health check with optional release/NVIDIA requirements and JSON output.
+  - `agent/dev.ps1` — Short developer workflow for status, diagnostics, focused nvJPEG2000 iteration, and changed-file build/test routing; transcripts go to `logs/dev/`.
+  - `agent/iterate_nvjpeg.ps1` — One-build/one-smoke decoder feedback loop for FFmpeg and/or the portable player.
   - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T48, with no T09–T11), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, and the codec matrix. T32, T38, T43, and T46 are explicit opt-in tests.
   - `agent/benchmark_nvjpeg2k_pack.ps1` — Runs the scalar-control versus SIMD decoder A/B benchmark and records wall time, FPS, and FFmpeg timing.
-  - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with instant deploy to player (~15s).
+  - `agent/fast_rebuild_nvjpeg.ps1` — Incremental rebuild of `nvjpeg2kdec.o` and `avcodec-63.dll` with selectable deploy target (`Install`, `Player`, or `Both`); `-ForceRecompile` handles restored source timestamps.
   - `agent/test_samples_nvjpeg.ps1` — Automated batch verification of all media samples in `samples/jpeg2000/`.
   - `agent/update_nvjpeg_patch.ps1` — Synchronizes `src/` and updates the standalone patch file.
   - `agent/make_release_zip.ps1` — Builds clean Windows x64 release archive and synchronizes `MPV PLAYER AC-4/` (auto-updates `yt-dlp`).
   - `agent/project_preflight.ps1` — Read-only gate for the mounted drive, runtime DLL inventory, tools, repositories, and release prerequisites.
   - `agent/build_and_test.ps1` — Unified current-target build, runtime audit, regression tests, and sample verification entry point.
   - `agent/verify_runtime_dlls.ps1` — Recursive PE import audit for the player and release staging directories.
+  - `agent/docs.ps1` / `agent/doc_tool.py` — Vendor documentation fetch, HTML/PDF normalization, chunk indexing, and fast search.
   - `agent/git_status_all.ps1` — Read-only status report for FFmpeg, mpv, and the release mirror.
   - `agent/prepare_release.ps1` — Runs the complete release verification and packaging sequence for a version.
   - `agent/sync_release_repo.ps1` — Synchronizes release metadata/tooling and optionally commits/pushes the mirror with explicit switches.
@@ -189,7 +225,7 @@ When working on decoder tasks and audit items:
 - `release_assets_1.9.9/` — current local staging directory for the Windows x64 release archive.
 - `logs/` — Test, build, and profiling logs (including `logs/nsys_20261206/` for Nsight Systems captures; keep profiling dumps out of root `R:\`).
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
-- `docs/` — Release notes (`docs/releases/`), decoder audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`, `docs/jpeg2000_decoder_error_fix_plan_2026-12-07.md`), full test audit and extended results (`docs/jpeg2000_test_audit_2026-12-07.md`), and optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`).
+  - `docs/` — Release notes (`docs/releases/`), decoder audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`, `docs/jpeg2000_decoder_error_fix_plan_2026-12-07.md`), full test audit and extended results (`docs/jpeg2000_test_audit_2026-12-07.md`), optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`), the NVIDIA documentation map (`docs/vendor/nvidia_nvjpeg2k_catalog.md`), and the generated vendor-documentation workspaces (`docs/vendor/nvidia_nvjpeg2k_v0.12/` for current behavior, `docs/vendor/nvidia_nvjpeg2k_hidden_v0.8.1/` and `docs/vendor/nvidia_nvjpeg2k_cuda1122_v0.2.0/` for historical API/ABI comparison).
 - `install/` — Built FFmpeg prefix binaries and libraries.
 - `mpv-build/`, `mpv-build-cuda/` — older mpv build trees.
 - `mpv-build-cuda-short/` — current active full mpv build directory; the
@@ -213,15 +249,15 @@ When working on decoder tasks and audit items:
 - **Incremental Rebuild Timestamp Gotcha**: When replacing `nvjpeg2kdec.c` with a file that has an older `LastWriteTime` than `nvjpeg2kdec.o`, update its timestamp (`touch`) before running `fast_rebuild_nvjpeg.ps1` so `make` recompiles `nvjpeg2kdec.o`.
 
 ## 9. Zero-Copy Architecture Notes
-- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP`, `GBRP12LE`, `YUV444P16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
+- Zero-copy JPEG 2000 output is implemented in `src/ffmpeg-upstream/libavcodec/nvjpeg2kdec.c`: accepts FFmpeg/mpv's CUDA device context and writes exact-precision planar frames (`YUV420P`, `YUVA420P`, `YUV422P`, `YUV444P`, `YUV420P10LE`, `YUV422P10LE`, `YUV444P10LE`, `GBRP`, `GBRP12LE`, `YUV444P16LE`) and packed grayscale-alpha frames (`YA8`, `YA16LE`) directly into a CUDA `AVHWFramesContext` (using a dedicated `CU_STREAM_NON_BLOCKING` stream and `2 + extra_hw_frames` initial pool size), falling back to DtoH + CPU packing when CUDA hardware frames are unavailable.
 - `GBRP` (exact 8-bit precision) and `GBRP12LE` are registered in `libavutil/hwcontext_cuda.c`, and mpv's `vd_lavc` allows `jpeg2000` with `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`. T47 proves six-frame 4K GBRP hardware/system-memory hash parity and zero decoder transfers in the CUDA instance.
-- The expanded CUDA frame path registers planar RGB/RGBA, grayscale, YUV 4:2:0/4:2:2/4:4:4 and YUVA containers. A lazily loaded CUDA PTX kernel aligns intermediate sample precisions in place. T48 generates valid short media and verifies RAM/CUDA hashes and transfer counters. On nvJPEG2000 0.12, 4:4:0 test streams are rejected by the SDK. Packed YA/XYZ continue to use the existing fallback. The T48 matrix report covers the verified combinations.
+- The expanded CUDA frame path registers planar RGB/RGBA, grayscale, YUV 4:2:0/4:2:2/4:4:4, YUVA, and packed YA containers. A lazily loaded CUDA PTX kernel aligns intermediate sample precisions and interleaves nvJPEG2000's separate luminance/alpha planes directly into `YA8` or `YA16LE` CUDA frames. T48 checks CPU/CUDA pixel hashes; its YA cases cover odd dimensions, precisions 1–8 and 9–16, zero decoder transfers, and actual mpv D3D11 presentation. On nvJPEG2000 0.12, 4:4:0 test streams are rejected by the SDK. `xyz12le` stays in CUDA memory and mpv's CUDA mapper converts it to renderer-supported `rgba64` with a GPU kernel; keep the DCP XYZ color metadata. This rendering path requires the rebuilt mpv executable as well as the current FFmpeg DLLs. T48 and `tests/results/jpeg2000_xyz12_zero_copy_20261212/player-target-after-sync.log` cover the format and real D3D11 playback; `test_xyz12_pixel_parity.ps1` compares the rendered DCP frame at 10 seconds with the software reference (max pixel delta 1 LSB). Current verified formats and limitations: `docs/jpeg2000_cuda_format_matrix_2026-12-13.md`.
 - Decoder-owned `dtoh_calls` / `pack_calls` counters verify zero-copy (a successful zero-copy run must report zero decoder DtoH/CPU-pack work).
 - Hardware-frame pool reuse must restore `avctx->hw_frames_ctx` after `ff_get_format()` clears it. The decoder uses `av_buffer_replace()` and publishes replacement pools only after reference allocation succeeds. T34 and T44 cover this contract.
 - Apply DCP XYZ colorimetry directly to the output frame on both decoder paths so subsequent RGB frames keep independent metadata. T24 covers DCP-to-RGB transitions.
 - Preserve complete embedded JP2 ICC profiles in `AV_FRAME_DATA_ICC_PROFILE` on decoded frames, including native software fallback. T45 validates exact profile bytes and next-frame isolation.
 - Do not add `AV_CODEC_CAP_DR1` back: direct `AVHWFramesContext` allocation is intentional.
-- The native mpv D3D11 interop backend (`src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`) registers shared D3D11 textures with `cuGraphicsD3D11RegisterResource`, maps each resource for the individual CUDA copy, unmaps it before D3D11 sampling, and uses full CUDA stream synchronization. It is bound to the D3D11 display GPU; an incompatible explicit `--cuda-decode-device` is rejected instead of being ignored. The release profile uses `--gpu-api=d3d11` with `--hwdec=nvdec,d3d11va`: NVIDIA uses CUDA/NVDEC first, while AMD or a CUDA initialization failure falls through to D3D11VA.
+- The native mpv D3D11 interop backend (`src/mpv/video/out/hwdec/hwdec_cuda_d3d11.c`) registers shared D3D11 textures with `cuGraphicsD3D11RegisterResource`, maps each resource for the individual CUDA copy, unmaps it before D3D11 sampling, and uses full CUDA stream synchronization. It is bound to the D3D11 display GPU; an incompatible explicit `--cuda-decode-device` is rejected instead of being ignored. The release profile uses `--gpu-api=d3d11` with `--hwdec=nvdec,d3d11va`: NVIDIA uses CUDA/NVDEC first, while AMD or a CUDA initialization failure falls through to D3D11VA. A stale portable `mpv.exe` can decode `cuda[xyz12]` but still fail rendering with `Unsupported format: xyz12`; sync the rebuilt executable from `mpv-build-cuda-short`.
 
 ## 10. Tool Paths
 - `ffmpeg.exe`: `R:\install\bin\ffmpeg.exe`
@@ -231,9 +267,13 @@ When working on decoder tasks and audit items:
 
 ## 11. Release Archive Configuration and DLL Policy
 - The clean archive config is generated inline by `agent/make_release_zip.ps1`; `R:\MPV PLAYER AC-4` is automatically synchronized with that clean payload whenever `make_release_zip.ps1` runs.
-- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`). mpv's normal decoder list keeps the regular `jpeg2000` decoder as the fallback when nvJPEG2000 is unavailable.
+- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`). mpv automatically loads the reviewed `scripts/jpeg2000_autotune.lua` from the executable-directory `scripts/` folder; adding an explicit `script=` entry would load it twice. mpv's normal decoder list keeps the regular `jpeg2000` decoder as the fallback when nvJPEG2000 is unavailable.
 - Required MinGW/runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`, `libz-1.dll`, etc., resolved by `objdump.exe` in `make_release_zip.ps1`) must stay bundled for clean Windows machines.
-- Packaging validation must verify: no `.lua` files, `libvvdec.dll` present, empty config placeholders preserved, required `mpv.conf` keys present, and every imported MinGW/FFmpeg/runtime DLL is present in the staged archive. A missing import such as `libiconv-3.dll` must fail packaging rather than be masked by copying the incompatible `libiconv-2.dll`.
+- Packaging validation must verify: only the reviewed `scripts/jpeg2000_autotune.lua` is present, `libvvdec.dll` is present, empty config placeholders are preserved, required `mpv.conf` keys are present, and every imported MinGW/FFmpeg/runtime DLL is present in the staged archive. A missing import such as `libiconv-3.dll` must fail packaging rather than be masked by copying the incompatible `libiconv-2.dll`.
+- Autotuner cache is always saved as `MPV PLAYER AC-4/mpv/jpeg2000-thread-cache.json`, derived from the location of `scripts/jpeg2000_autotune.lua`; the active mpv config directory and working directory do not change the cache location. The cache is created after a normal JPEG 2000 autotune run and is excluded from release archives.
+- Autotuner portability: `ffmpeg.exe` and `ffprobe.exe` must be resolved beside the portable player; if missing, tuning stops instead of using another copy from PATH. `nvidia-smi.exe` is optional telemetry, searched beside the player, in NVIDIA's standard `Program Files/NVIDIA Corporation/NVSMI` folder, then PATH. Without it only GPU telemetry is unavailable; hardware decoding still requires a compatible NVIDIA driver on the host.
+- Autotuner OSD: F1 toggles the report; it stays visible after completion and file end until F1 is pressed or another file starts. It shows approximate probe progress, thread/FPS results, selected `hwdec-threads`, separate FFmpeg probe-transfer counters and live CUDA renderer status, NVAPI DRS power-profile readback, and NVIDIA load, power, temperature, and VRAM telemetry. The live renderer row is green only when mpv reports a CUDA pixel format, CUDA interop, and a configured `gpu`/`gpu-next` VO; the power row distinguishes active High Performance, Adaptive, unmanaged, unconfirmed, and unavailable/failed states.
+- Final v2.5.0 archive: `release_assets_2.5.0/MPV-AC4-nvJPEG2000-Windows-2.5.0-x64.zip` — 69 files, 6 folders, 80,716,509 bytes; 7-Zip integrity check passed. SHA-256: `796A09A99D15579BED17F037BD8C89D399FFF5A0B7B8401D7006360731DA56A9`.
 
 ## 12. Continuation Checklist for Another AI
 1. Read this file and the decoder/test audit reports under `docs/` before changing decoder behavior. The latest complete run on 2026-12-07 passed 41 suites with all opt-ins and zero failures or skips. The subsequent T38 120-second run decoded 2880 frames with a 0.50 MiB private RAM range. The sample runner passed all 29 files, including four with expected NLT warnings.

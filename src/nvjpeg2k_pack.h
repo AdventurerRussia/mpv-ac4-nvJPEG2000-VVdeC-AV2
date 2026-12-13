@@ -325,4 +325,60 @@ static inline int nvjpeg2k_pack_xyz12le(uint8_t *dst, int dst_stride,
     return 0;
 }
 
+static inline int nvjpeg2k_pack_ya_data(uint8_t *dst, int dst_stride,
+                                        const void *src_y, size_t pitch_y,
+                                        const void *src_a, size_t pitch_a,
+                                        int bpp, uint32_t width,
+                                        uint32_t height, int depth, int prec)
+{
+    const int dst_b = depth > 8 ? 2 : 1;
+    int shift;
+    uint32_t mask;
+    size_t src_row_bytes;
+
+    if (!dst || !src_y || !src_a || !width || !height ||
+        (depth != 8 && depth != 16) || (bpp != 1 && bpp != 2) ||
+        bpp != dst_b || prec < 1 || prec > depth ||
+        width > SIZE_MAX / (size_t)bpp ||
+        width > SIZE_MAX / (2u * (size_t)dst_b) ||
+        dst_stride < 0 || (size_t)dst_stride < (size_t)width * 2u * dst_b)
+        return -1;
+
+    shift = depth - prec;
+    mask = nvjpeg2k_pack_mask(prec);
+    src_row_bytes = (size_t)width * bpp;
+    if (pitch_y < src_row_bytes || pitch_a < src_row_bytes ||
+        (height > 1 && (pitch_y > SIZE_MAX / (height - 1) ||
+                        pitch_a > SIZE_MAX / (height - 1) ||
+                        (size_t)dst_stride > SIZE_MAX / (height - 1))))
+        return -1;
+
+    for (uint32_t y = 0; y < height; y++) {
+        const uint8_t *sy = (const uint8_t *)src_y + (size_t)y * pitch_y;
+        const uint8_t *sa = (const uint8_t *)src_a + (size_t)y * pitch_a;
+        uint8_t *d = dst + (size_t)y * dst_stride;
+
+        for (uint32_t x = 0; x < width; x++) {
+            uint16_t yv, av;
+            if (bpp == 1) {
+                yv = sy[x];
+                av = sa[x];
+            } else {
+                memcpy(&yv, sy + (size_t)x * 2, sizeof(yv));
+                memcpy(&av, sa + (size_t)x * 2, sizeof(av));
+            }
+            yv = nvjpeg2k_pack_shift_sample(yv, mask, shift);
+            av = nvjpeg2k_pack_shift_sample(av, mask, shift);
+            size_t offset = (size_t)x * 2u * dst_b;
+            d[offset] = (uint8_t)yv;
+            if (dst_b == 2)
+                d[offset + 1] = (uint8_t)(yv >> 8);
+            d[offset + dst_b] = (uint8_t)av;
+            if (dst_b == 2)
+                d[offset + dst_b + 1] = (uint8_t)(av >> 8);
+        }
+    }
+    return 0;
+}
+
 #endif

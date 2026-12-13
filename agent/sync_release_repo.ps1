@@ -59,6 +59,8 @@ if (-not $SkipPatchSync) {
 
 $filesToSync = @(
     'GEMINI.md',
+    'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
+    'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
     'agent/update_nvjpeg_patch.ps1',
     'agent/project_preflight.ps1',
     'agent/prepare_codec_matrix.ps1',
@@ -71,11 +73,19 @@ $filesToSync = @(
     'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
-    'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch'
+    'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
+    'scripts/jpeg2000_autotune.lua'
 )
 
 foreach ($relativePath in $filesToSync) {
-    $sourcePath = Join-Path $projectRoot $relativePath
+    # The portable player folder is the current source of the GUI-updated
+    # autotuner. Keep the release mirror in sync so make_release_zip.ps1 cannot
+    # package an older script from its previous mirror copy.
+    $sourcePath = if ($relativePath -eq 'scripts/jpeg2000_autotune.lua') {
+        Join-Path $projectRoot 'MPV PLAYER AC-4\scripts\jpeg2000_autotune.lua'
+    } else {
+        Join-Path $projectRoot $relativePath
+    }
     $destinationPath = Join-Path $mirrorRoot $relativePath
     if (-not (Test-Path -LiteralPath $sourcePath)) {
         throw "Cannot synchronize missing source file: $sourcePath"
@@ -83,6 +93,13 @@ foreach ($relativePath in $filesToSync) {
     $destinationDirectory = Split-Path -Parent $destinationPath
     New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
     Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
+    if ($relativePath -eq 'scripts/jpeg2000_autotune.lua') {
+        $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash
+        $destinationHash = (Get-FileHash -LiteralPath $destinationPath -Algorithm SHA256).Hash
+        if ($sourceHash -ne $destinationHash) {
+            throw 'Synchronized JPEG 2000 autotuner does not match the portable player source.'
+        }
+    }
     Write-Host ("  synced {0}" -f $relativePath)
 }
 
@@ -111,7 +128,16 @@ if ($Version) {
 Invoke-MirrorGit @('diff', '--check', '--', '.', ':(exclude)patches/*.patch') | Out-Null
 $status = Invoke-MirrorGit @('status', '--short')
 if (-not $status) {
-    Write-Host 'Mirror is already clean; nothing to commit.' -ForegroundColor Green
+    if ($Push) {
+        $branch = (Invoke-MirrorGit @('branch', '--show-current') | Select-Object -First 1).Trim()
+        if (-not $branch) {
+            throw 'Cannot push: the mirror has no current branch.'
+        }
+        Invoke-MirrorGit @('push', 'origin', $branch) | Out-Null
+        Write-Host ("Mirror is clean; pushed existing commits to origin/{0}." -f $branch) -ForegroundColor Green
+    } else {
+        Write-Host 'Mirror is already clean; nothing to commit.' -ForegroundColor Green
+    }
     return
 }
 
@@ -122,6 +148,8 @@ if (-not $Commit) {
 
 $stagePaths = @(
     'GEMINI.md',
+    'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
+    'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
     'agent/update_nvjpeg_patch.ps1',
     'agent/project_preflight.ps1',
     'agent/prepare_codec_matrix.ps1',
@@ -138,6 +166,7 @@ $stagePaths = @(
     'src/nvjpeg2kdec.c',
     'src/nvjpeg2k_loader.h',
     'src/nvjpeg2k_pack.h',
+    'scripts/jpeg2000_autotune.lua',
     'patches/ffmpeg-9.0.2-nvjpeg2k.patch'
 )
 if ($Version) {

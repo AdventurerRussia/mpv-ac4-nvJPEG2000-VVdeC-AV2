@@ -45,6 +45,8 @@ if (-not (Test-Path -LiteralPath $ZipPath)) { throw "Release archive not found: 
 if (-not (Test-Path -LiteralPath $NotesPath)) { throw "Release notes not found: $NotesPath" }
 
 $zipFile = Get-Item -LiteralPath $ZipPath
+$assetName = $zipFile.Name
+$assetDigest = 'sha256:' + (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($Version) {
     $expectedName = "MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
     if ($zipFile.Name -ne $expectedName) {
@@ -107,23 +109,36 @@ try {
 }
 
 $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+$expectedBody = [regex]::Replace($bodyText, '\r\n?', "`n").TrimEnd([char]13, [char]10)
 if ($release) {
     if (-not $Overwrite) {
-        throw "GitHub release $TagName already exists. Re-run with -Overwrite to update it."
+        $existingBody = [regex]::Replace([string]$release.body, '\r\n?', "`n").TrimEnd([char]13, [char]10)
+        if ($release.name -ne $ReleaseTitle -or $existingBody -ne $expectedBody) {
+            throw "GitHub release $TagName exists with different metadata. Re-run with -Overwrite only if replacing it is intentional."
+        }
+        $existingAsset = @($release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1)
+        if ($existingAsset) {
+            if ([long]$existingAsset[0].size -eq [long]$zipFile.Length -and
+                [string]$existingAsset[0].digest -eq $assetDigest) {
+                Write-Host "GitHub release $TagName already contains the verified asset $assetName." -ForegroundColor Green
+                Write-Host ("Release: {0}" -f $release.html_url)
+                Write-Host ("Asset:   {0}" -f $existingAsset[0].browser_download_url)
+                return
+            }
+            throw "GitHub release already contains a different or unverifiable asset $assetName. Re-run with -Overwrite only if replacing it is intentional."
+        }
+        Write-Host "Resuming GitHub release $TagName; its archive asset is not present yet."
+    } else {
+        Write-Host "Updating existing release $TagName..."
+        $release = Invoke-RestMethod -Uri "$apiRoot/releases/$($release.id)" -Method Patch -Headers $headers -Body $payloadBytes -ContentType 'application/json; charset=utf-8'
     }
-    Write-Host "Updating existing release $TagName..."
-    $release = Invoke-RestMethod -Uri "$apiRoot/releases/$($release.id)" -Method Patch -Headers $headers -Body $payloadBytes -ContentType 'application/json; charset=utf-8'
 } else {
     Write-Host "Creating GitHub release $TagName..."
     $release = Invoke-RestMethod -Uri "$apiRoot/releases" -Method Post -Headers $headers -Body $payloadBytes -ContentType 'application/json; charset=utf-8'
 }
 
-$assetName = $zipFile.Name
 $existingAsset = @($release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1)
-if ($existingAsset) {
-    if (-not $Overwrite) {
-        throw "GitHub release already contains asset $assetName. Re-run with -Overwrite to replace it."
-    }
+if ($Overwrite -and $existingAsset) {
     Write-Host "Removing existing asset $assetName..."
     Invoke-RestMethod -Uri "$apiRoot/releases/assets/$($existingAsset.id)" -Method Delete -Headers $headers | Out-Null
 }

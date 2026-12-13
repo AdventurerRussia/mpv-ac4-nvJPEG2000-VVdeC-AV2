@@ -77,6 +77,7 @@ typedef struct NVJPEG2KStreamSignature {
     uint8_t  sub_y[MAX_COMPONENTS];
     uint8_t  bad_off;
     uint8_t  has_nlt3;
+    uint8_t  nlt_type_mask;
     uint8_t  valid;
 } NVJPEG2KStreamSignature;
 
@@ -104,6 +105,12 @@ typedef struct NVJPEG2KContext {
     void                  *pack_module;
     void                  *shift_kernel;
     int                    pack_module_failed;
+    void                  *xyz12_pack_module;
+    void                  *xyz12_pack_kernel;
+    int                    xyz12_pack_module_failed;
+    void                  *ya_pack_module;
+    void                  *ya_pack_kernel;
+    int                    ya_pack_module_failed;
 
     /* Decoder-owned transfer counters, useful for proving the selected path. */
     uint64_t              dtoh_calls;
@@ -126,6 +133,7 @@ typedef struct NVJPEG2KContext {
     int                   has_unsupported_sig;
     AVCodecContext       *sw;
     int                   force_sw;
+    int                   cuda_unusable;
 
     /* NVAPI DRS Power Management Mode state */
     int                   nvapi_pstate_mode;    /* 0=Auto, 1=MaxPerf, -1=disabled */
@@ -172,6 +180,12 @@ static enum AVPixelFormat nvjpeg2k_hw_sw_format(enum AVPixelFormat pix_fmt, int 
     case AV_PIX_FMT_YUVA422P12LE:
     case AV_PIX_FMT_YUVA444P12LE:
         return prec > 8 && prec <= 12 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_XYZ12LE:
+        return prec == 12 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_YA8:
+        return prec > 0 && prec <= 8 ? pix_fmt : AV_PIX_FMT_NONE;
+    case AV_PIX_FMT_YA16LE:
+        return prec > 8 && prec <= 16 ? pix_fmt : AV_PIX_FMT_NONE;
     case AV_PIX_FMT_GBRP16LE:
     case AV_PIX_FMT_GBRAP16LE:
     case AV_PIX_FMT_GRAY16LE:
@@ -226,6 +240,180 @@ static int prepare_shift_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
     ctx->shift_kernel = NULL;
     ctx->pack_module_failed = 1;
     av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: CUDA sample alignment unavailable, using system-memory packing\n");
+    return 0;
+}
+
+/* XYZ12 is a packed, single-plane output. Decode its three components into
+ * temporary device planes, then interleave and align them into the CUDA frame. */
+static const char nvjpeg2k_xyz12_ptx[] =
+    ".version 6.0\n.target sm_52\n.address_size 64\n"
+    ".visible .entry pack_xyz12(.param .u64 dst, .param .u64 dst_pitch, "
+    ".param .u64 src_x, .param .u64 pitch_x, .param .u64 src_y, "
+    ".param .u64 pitch_y, .param .u64 src_z, .param .u64 pitch_z, "
+    ".param .u32 width, .param .u32 height) {\n"
+    ".reg .pred %p<3>; .reg .b32 %r<12>; .reg .b64 %rd<20>;\n"
+    "ld.param.u64 %rd0,[dst]; ld.param.u64 %rd1,[dst_pitch];\n"
+    "ld.param.u64 %rd2,[src_x]; ld.param.u64 %rd3,[pitch_x];\n"
+    "ld.param.u64 %rd4,[src_y]; ld.param.u64 %rd5,[pitch_y];\n"
+    "ld.param.u64 %rd6,[src_z]; ld.param.u64 %rd7,[pitch_z];\n"
+    "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
+    "mov.u32 %r2,%ctaid.x; mov.u32 %r3,%ntid.x; mov.u32 %r4,%tid.x;\n"
+    "mad.lo.u32 %r5,%r2,%r3,%r4; mov.u32 %r2,%ctaid.y;\n"
+    "mov.u32 %r3,%ntid.y; mov.u32 %r4,%tid.y; mad.lo.u32 %r6,%r2,%r3,%r4;\n"
+    "setp.ge.u32 %p0,%r5,%r0; setp.ge.u32 %p1,%r6,%r1; or.pred %p0,%p0,%p1;\n"
+    "@%p0 bra DONE; cvt.u64.u32 %rd8,%r6; mul.lo.u64 %rd9,%rd8,%rd1;\n"
+    "mul.wide.u32 %rd10,%r5,6; add.u64 %rd11,%rd0,%rd9; add.u64 %rd11,%rd11,%rd10;\n"
+    "mul.wide.u32 %rd12,%r5,2; mul.lo.u64 %rd13,%rd8,%rd3;\n"
+    "add.u64 %rd13,%rd2,%rd13; add.u64 %rd13,%rd13,%rd12; ld.global.u16 %r7,[%rd13];\n"
+    "mul.lo.u64 %rd14,%rd8,%rd5; add.u64 %rd14,%rd4,%rd14;\n"
+    "add.u64 %rd14,%rd14,%rd12; ld.global.u16 %r8,[%rd14];\n"
+    "mul.lo.u64 %rd15,%rd8,%rd7; add.u64 %rd15,%rd6,%rd15;\n"
+    "add.u64 %rd15,%rd15,%rd12; ld.global.u16 %r9,[%rd15];\n"
+    "and.b32 %r7,%r7,4095; shl.b32 %r7,%r7,4;\n"
+    "and.b32 %r8,%r8,4095; shl.b32 %r8,%r8,4;\n"
+    "and.b32 %r9,%r9,4095; shl.b32 %r9,%r9,4;\n"
+    "st.global.u16 [%rd11],%r7; st.global.u16 [%rd11+2],%r8;\n"
+    "st.global.u16 [%rd11+4],%r9;\n"
+    "DONE: ret; }\n";
+
+static int prepare_xyz12_pack_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
+{
+    if (ctx->xyz12_pack_kernel)
+        return 1;
+    if (ctx->xyz12_pack_module_failed || !ctx->fn.ModuleLoadData ||
+        !ctx->fn.ModuleGetFunction || !ctx->fn.ModuleUnload || !ctx->fn.LaunchKernel)
+        return 0;
+    if (ctx->fn.ModuleLoadData(&ctx->xyz12_pack_module, nvjpeg2k_xyz12_ptx) == CUDA_SUCCESS &&
+        ctx->fn.ModuleGetFunction(&ctx->xyz12_pack_kernel, ctx->xyz12_pack_module,
+                                  "pack_xyz12") == CUDA_SUCCESS)
+        return 1;
+    if (ctx->xyz12_pack_module)
+        ctx->fn.ModuleUnload(ctx->xyz12_pack_module);
+    ctx->xyz12_pack_module = NULL;
+    ctx->xyz12_pack_kernel = NULL;
+    ctx->xyz12_pack_module_failed = 1;
+    av_log(avctx, AV_LOG_WARNING,
+           "nvjpeg2k: CUDA XYZ12 packing unavailable, using system-memory output\n");
+    return 0;
+}
+
+static int pack_xyz12_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
+                           AVFrame *frame, uint32_t width, uint32_t height)
+{
+    CUdeviceptr dst = (CUdeviceptr)(uintptr_t)frame->data[0];
+    CUdeviceptr src_x = ctx->dev_buf[0];
+    CUdeviceptr src_y = ctx->dev_buf[1];
+    CUdeviceptr src_z = ctx->dev_buf[2];
+    uint64_t dst_pitch = (uint64_t)frame->linesize[0];
+    uint64_t pitch_x = (uint64_t)ctx->dev_pitch[0];
+    uint64_t pitch_y = (uint64_t)ctx->dev_pitch[1];
+    uint64_t pitch_z = (uint64_t)ctx->dev_pitch[2];
+    void *params[] = { &dst, &dst_pitch, &src_x, &pitch_x, &src_y, &pitch_y,
+                       &src_z, &pitch_z, &width, &height };
+    CUresult cr;
+
+    if (!dst || !src_x || !src_y || !src_z || dst_pitch < (uint64_t)width * 6 ||
+        !ctx->xyz12_pack_kernel)
+        return AVERROR_INVALIDDATA;
+
+    cr = ctx->fn.LaunchKernel(ctx->xyz12_pack_kernel,
+                              (width + 31) / 32, (height + 7) / 8, 1,
+                              32, 8, 1, 0, ctx->cuda_stream, params, NULL);
+    if (cr != CUDA_SUCCESS) {
+        av_log(avctx, AV_LOG_ERROR,
+               "nvjpeg2k: CUDA XYZ12 packing failed (%d)\n", (int)cr);
+        return AVERROR_EXTERNAL;
+    }
+    return 0;
+}
+
+/* YA is stored as two component buffers by nvJPEG2000 but FFmpeg's YA
+ * formats interleave luminance and alpha into one CUDA image plane. */
+static const char nvjpeg2k_ya_ptx[] =
+    ".version 6.0\n.target sm_52\n.address_size 64\n"
+    ".visible .entry pack_ya(.param .u64 dst, .param .u64 dst_pitch, "
+    ".param .u64 src_y, .param .u64 pitch_y, .param .u64 src_a, "
+    ".param .u64 pitch_a, .param .u32 width, .param .u32 height, "
+    ".param .u32 bpp) {\n"
+    ".reg .pred %p<4>; .reg .b32 %r<16>; .reg .b64 %rd<20>;\n"
+    "ld.param.u64 %rd0,[dst]; ld.param.u64 %rd1,[dst_pitch];\n"
+    "ld.param.u64 %rd2,[src_y]; ld.param.u64 %rd3,[pitch_y];\n"
+    "ld.param.u64 %rd4,[src_a]; ld.param.u64 %rd5,[pitch_a];\n"
+    "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
+    "ld.param.u32 %r2,[bpp];\n"
+    "mov.u32 %r3,%ctaid.x; mov.u32 %r4,%ntid.x; mov.u32 %r5,%tid.x;\n"
+    "mad.lo.u32 %r6,%r3,%r4,%r5; mov.u32 %r7,%ctaid.y;\n"
+    "mov.u32 %r8,%ntid.y; mov.u32 %r9,%tid.y;\n"
+    "mad.lo.u32 %r10,%r7,%r8,%r9;\n"
+    "setp.ge.u32 %p0,%r6,%r0; setp.ge.u32 %p1,%r10,%r1;\n"
+    "or.pred %p0,%p0,%p1; @%p0 bra DONE;\n"
+    "setp.eq.u32 %p2,%r2,1; @%p2 bra BYTE;\n"
+    "cvt.u64.u32 %rd6,%r10; mul.lo.u64 %rd7,%rd6,%rd1;\n"
+    "mul.wide.u32 %rd8,%r6,4; add.u64 %rd7,%rd0,%rd7;\n"
+    "add.u64 %rd7,%rd7,%rd8; mul.lo.u64 %rd9,%rd6,%rd3;\n"
+    "mul.wide.u32 %rd10,%r6,2; add.u64 %rd9,%rd2,%rd9;\n"
+    "add.u64 %rd9,%rd9,%rd10; ld.global.u16 %r11,[%rd9];\n"
+    "mul.lo.u64 %rd12,%rd6,%rd5; add.u64 %rd12,%rd4,%rd12;\n"
+    "add.u64 %rd12,%rd12,%rd10; ld.global.u16 %r12,[%rd12];\n"
+    "st.global.u16 [%rd7],%r11; st.global.u16 [%rd7+2],%r12;\n"
+    "bra DONE;\n"
+    "BYTE: cvt.u64.u32 %rd6,%r10; mul.lo.u64 %rd7,%rd6,%rd1;\n"
+    "mul.wide.u32 %rd8,%r6,2; add.u64 %rd7,%rd0,%rd7;\n"
+    "add.u64 %rd7,%rd7,%rd8; mul.lo.u64 %rd9,%rd6,%rd3;\n"
+    "cvt.u64.u32 %rd10,%r6; add.u64 %rd9,%rd2,%rd9;\n"
+    "add.u64 %rd9,%rd9,%rd10; ld.global.u8 %r11,[%rd9];\n"
+    "mul.lo.u64 %rd12,%rd6,%rd5; add.u64 %rd12,%rd4,%rd12;\n"
+    "add.u64 %rd12,%rd12,%rd10; ld.global.u8 %r12,[%rd12];\n"
+    "st.global.u8 [%rd7],%r11; st.global.u8 [%rd7+1],%r12;\n"
+    "DONE: ret; }\n";
+
+static int prepare_ya_pack_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
+{
+    if (ctx->ya_pack_kernel)
+        return 1;
+    if (ctx->ya_pack_module_failed || !ctx->fn.ModuleLoadData ||
+        !ctx->fn.ModuleGetFunction || !ctx->fn.ModuleUnload || !ctx->fn.LaunchKernel)
+        return 0;
+    if (ctx->fn.ModuleLoadData(&ctx->ya_pack_module, nvjpeg2k_ya_ptx) == CUDA_SUCCESS &&
+        ctx->fn.ModuleGetFunction(&ctx->ya_pack_kernel, ctx->ya_pack_module,
+                                  "pack_ya") == CUDA_SUCCESS)
+        return 1;
+    if (ctx->ya_pack_module)
+        ctx->fn.ModuleUnload(ctx->ya_pack_module);
+    ctx->ya_pack_module = NULL;
+    ctx->ya_pack_kernel = NULL;
+    ctx->ya_pack_module_failed = 1;
+    av_log(avctx, AV_LOG_WARNING,
+           "nvjpeg2k: CUDA YA packing unavailable, using system-memory output\n");
+    return 0;
+}
+
+static int pack_ya_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
+                        AVFrame *frame, uint32_t width, uint32_t height, int bpp)
+{
+    CUdeviceptr dst = (CUdeviceptr)(uintptr_t)frame->data[0];
+    CUdeviceptr src_y = ctx->dev_buf[0];
+    CUdeviceptr src_a = ctx->dev_buf[1];
+    uint64_t dst_pitch = (uint64_t)frame->linesize[0];
+    uint64_t pitch_y = (uint64_t)ctx->dev_pitch[0];
+    uint64_t pitch_a = (uint64_t)ctx->dev_pitch[1];
+    uint32_t bytes = bpp;
+    void *params[] = { &dst, &dst_pitch, &src_y, &pitch_y, &src_a, &pitch_a,
+                       &width, &height, &bytes };
+    CUresult cr;
+
+    if (!dst || !src_y || !src_a || (bpp != 1 && bpp != 2) ||
+        dst_pitch < (uint64_t)width * 2 * bpp || !ctx->ya_pack_kernel)
+        return AVERROR_INVALIDDATA;
+
+    cr = ctx->fn.LaunchKernel(ctx->ya_pack_kernel,
+                              (width + 31) / 32, (height + 7) / 8, 1,
+                              32, 8, 1, 0, ctx->cuda_stream, params, NULL);
+    if (cr != CUDA_SUCCESS) {
+        av_log(avctx, AV_LOG_ERROR,
+               "nvjpeg2k: CUDA YA packing failed (%d)\n", (int)cr);
+        return AVERROR_EXTERNAL;
+    }
     return 0;
 }
 
@@ -316,7 +504,8 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
            !memcmp(a->sub_x, b->sub_x, sizeof(a->sub_x)) &&
            !memcmp(a->sub_y, b->sub_y, sizeof(a->sub_y)) &&
            a->bad_off == b->bad_off &&
-           a->has_nlt3 == b->has_nlt3;
+           a->has_nlt3 == b->has_nlt3 &&
+           a->nlt_type_mask == b->nlt_type_mask;
 }
 
 static inline int status_is_unsupported(nvjpeg2kStatus_t st)
@@ -1041,6 +1230,7 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
 {
     const uint8_t *cs;
     int cs_size, i, siz_ncomp = 0;
+    uint8_t nlt_type_mask = 0;
     *rsiz = -1;
     *mct = -1;
     *bad_off = 0;
@@ -1103,13 +1293,17 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
             /* NLT marker segment (ISO/IEC 15444-2 Annex A.4.10) */
             /* Each record is Cnlt (16-bit), Tnlt, BDnlt. */
             for (int nlt_offset = 4; nlt_offset + 1 < len; nlt_offset += 4) {
-                if (cs[i + nlt_offset] == 3) {
+                unsigned nlt_type = cs[i + nlt_offset];
+                if (nlt_type < 8)
+                    nlt_type_mask |= (uint8_t)(1u << nlt_type);
+                if (nlt_type == 3) {
                     *has_nlt3 = 1;
-                    break;
                 }
             }
-            if (sig)
+            if (sig) {
                 sig->has_nlt3 = (uint8_t)*has_nlt3;
+                sig->nlt_type_mask = nlt_type_mask;
+            }
         }
         i += len;
     }
@@ -1272,11 +1466,13 @@ static enum AVPixelFormat select_pixel_format(uint32_t ncomp,
     h1 = comp[1].component_height;
 
     if (ncomp == 2) {
-        /* YA8/YA16LE are packed Y,A formats.  The CUDA image API supplies
-         * one pointer per component, while pack_plane() handles planar
-         * destinations.  Keep gray+alpha on the native software fallback
-         * until an interleaved CUDA packing path exists. */
-        return AV_PIX_FMT_NONE;
+        /* FFmpeg stores grayscale+alpha as interleaved YA in one plane. */
+        if (w1 != w0 || h1 != h0)
+            return AV_PIX_FMT_NONE;
+        plane_map[0] = 0;
+        plane_map[1] = 0;
+        return pick_depth(prec, AV_PIX_FMT_YA8, AV_PIX_FMT_YA16LE,
+                          AV_PIX_FMT_YA16LE, AV_PIX_FMT_YA16LE);
     }
 
     w2 = comp[2].component_width;
@@ -1394,7 +1590,7 @@ static int check_components(AVCodecContext *avctx, const nvjpeg2kImageInfo_t *in
 
 static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
                           const nvjpeg2kImageComponentInfo_t comp[],
-                          uint32_t ncomp, int bpp)
+                          uint32_t ncomp, int bpp, int need_host_buffers)
 {
     CUdeviceptr new_dev[MAX_COMPONENTS] = { 0 };
     size_t new_pitch[MAX_COMPONENTS] = { 0 };
@@ -1476,33 +1672,35 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
             new_dev_h[c] = h;
         }
 
-        /* Check host buffer requirements */
-        if (pitch > SIZE_MAX / h) {
-            ret = AVERROR(ENOMEM);
-            goto fail;
-        }
-        needed_host = pitch * (size_t)h;
-
-        if (ctx->host_buf[c] && ctx->host_buf_size[c] >= needed_host) {
-            needs_new_host[c] = 0;
-        } else {
-            void *host = NULL;
-            CUresult cr;
-
-            needs_new_host[c] = 1;
-            if (!ctx->fn.MemAllocHost) {
-                ret = AVERROR(ENOSYS);
-                goto fail;
-            }
-            cr = ctx->fn.MemAllocHost(&host, needed_host);
-            if (cr != CUDA_SUCCESS || !host) {
-                av_log(avctx, AV_LOG_ERROR,
-                       "nvjpeg2k: cuMemAllocHost failed (%d)\n", (int)cr);
+        if (need_host_buffers) {
+            /* Check host buffer requirements only for the system-memory path. */
+            if (pitch > SIZE_MAX / h) {
                 ret = AVERROR(ENOMEM);
                 goto fail;
             }
-            new_host[c] = host;
-            new_host_size[c] = needed_host;
+            needed_host = pitch * (size_t)h;
+
+            if (ctx->host_buf[c] && ctx->host_buf_size[c] >= needed_host) {
+                needs_new_host[c] = 0;
+            } else {
+                void *host = NULL;
+                CUresult cr;
+
+                needs_new_host[c] = 1;
+                if (!ctx->fn.MemAllocHost) {
+                    ret = AVERROR(ENOSYS);
+                    goto fail;
+                }
+                cr = ctx->fn.MemAllocHost(&host, needed_host);
+                if (cr != CUDA_SUCCESS || !host) {
+                    av_log(avctx, AV_LOG_ERROR,
+                           "nvjpeg2k: cuMemAllocHost failed (%d)\n", (int)cr);
+                    ret = AVERROR(ENOMEM);
+                    goto fail;
+                }
+                new_host[c] = host;
+                new_host_size[c] = needed_host;
+            }
         }
     }
 
@@ -1674,6 +1872,24 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
                               ctx->host_buf[1], ctx->dev_pitch[1],
                               ctx->host_buf[2], ctx->dev_pitch[2],
                               W, H, av_get_cpu_flags());
+        set_color_metadata(avctx, frame, desc, col, jp2_cs, ncomp);
+        return 0;
+    }
+    if (pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE) {
+        uint32_t W = comp[0].component_width;
+        uint32_t H = comp[0].component_height;
+        if (ncomp != 2 || W != (uint32_t)frame->width ||
+            H != (uint32_t)frame->height ||
+            comp[1].component_width != W || comp[1].component_height != H ||
+            !frame->data[0])
+            return AVERROR_PATCHWELCOME;
+        ret = nvjpeg2k_pack_ya_data(frame->data[0], frame->linesize[0],
+                                    ctx->host_buf[0], ctx->dev_pitch[0],
+                                    ctx->host_buf[1], ctx->dev_pitch[1],
+                                    bpp, W, H, desc->comp[0].depth,
+                                    comp[0].precision);
+        if (ret < 0)
+            return AVERROR_PATCHWELCOME;
         set_color_metadata(avctx, frame, desc, col, jp2_cs, ncomp);
         return 0;
     }
@@ -1851,7 +2067,8 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     }
     cuda_leave(ctx, saved, switched);
     av_log(avctx, AV_LOG_INFO,
-           "nvjpeg2k: GPU JPEG 2000 decoder ready (nvJPEG2000 %d.%d.%d, CUDA device %d)\n",
+           "nvjpeg2k: GPU JPEG 2000 decoder ready [nvjpeg2k-autotune-gpu-ready] "
+           "(nvJPEG2000 %d.%d.%d, CUDA device %d)\n",
            major, minor, patch, ctx->gpu_device);
 
     return 0;
@@ -1869,7 +2086,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     size_t pitch_arr[MAX_COMPONENTS];
     int plane_map[MAX_COMPONENTS] = { 0, 1, 2, 3 };
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
-    int use_hw = 0;
+    int use_hw = 0, decode_pending = 0;
     CUcontext saved = NULL;
     int rsiz = -1, mct = -1, bad_off = 0, has_nlt3 = 0, bpp, prec;
     uint32_t ncomp;
@@ -1887,6 +2104,15 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     /* Track the current codestream profile across format changes. */
     if (rsiz >= 0)
         avctx->profile = rsiz & 0x3fff;
+
+    /* A failed stream synchronization does not establish that the nvJPEG2K
+     * state is safe to reuse. Keep decoding subsequent packets in software. */
+    if (ctx->cuda_unusable) {
+        ret = sw_fallback(avctx, ctx, frame, avpkt);
+        if (ret >= 0)
+            *got_frame = 1;
+        return ret;
+    }
 
     if (ctx->has_unsupported_sig && sig.valid) {
         if (sig_matches(&ctx->unsupported_sig, &sig)) {
@@ -1923,19 +2149,14 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
-    if (is_jp2_container(avpkt->data, avpkt->size)) {
-        st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
-                                 1, 0, ctx->jpeg_stream);
-        if (st == NVJPEG2K_STATUS_SUCCESS) {
-            have_meta = 1;
-        } else {
-            st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
-                                     0, 0, ctx->jpeg_stream);
-        }
-    } else {
-        st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
-                                 0, 0, ctx->jpeg_stream);
-    }
+    /* NVIDIA documents both optional StreamParse flags as reserved and
+     * requires them to be zero.  JP2 color-space metadata is queryable after
+     * the ordinary parse; do not probe an undocumented mode and then lose the
+     * metadata query when a future runtime rejects it. */
+    st = ctx->fn.StreamParse(ctx->handle, avpkt->data, (size_t)avpkt->size,
+                             0, 0, ctx->jpeg_stream);
+    if (st == NVJPEG2K_STATUS_SUCCESS)
+        have_meta = is_jp2_container(avpkt->data, avpkt->size);
     if (st != NVJPEG2K_STATUS_SUCCESS) {
         av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: StreamParse failed (%d)\n", (int)st);
         if (status_is_unsupported(st)) {
@@ -2044,7 +2265,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     const AVPixFmtDescriptor *output_desc = av_pix_fmt_desc_get(pix_fmt);
     int sample_shift = output_desc->comp[0].depth - prec;
     if (ctx->hw_mode && nvjpeg2k_hw_sw_format(pix_fmt, prec) != AV_PIX_FMT_NONE &&
-        (!sample_shift || prepare_shift_kernel(avctx, ctx))) {
+        (!sample_shift || prepare_shift_kernel(avctx, ctx)) &&
+        (pix_fmt != AV_PIX_FMT_XYZ12LE || prepare_xyz12_pack_kernel(avctx, ctx)) &&
+        ((pix_fmt != AV_PIX_FMT_YA8 && pix_fmt != AV_PIX_FMT_YA16LE) ||
+         prepare_ya_pack_kernel(avctx, ctx))) {
         enum AVPixelFormat selected;
         int need_neg = !ctx->neg_valid ||
                        ctx->neg_sw_pix_fmt != pix_fmt ||
@@ -2102,16 +2326,25 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     }
 
     bpp = prec <= 8 ? 1 : 2;
-    if (use_hw) {
+    if (use_hw && (pix_fmt == AV_PIX_FMT_XYZ12LE ||
+                   pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
+        ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
+        if (ret < 0)
+            goto done;
+    } else if (use_hw) {
         free_device_mem(ctx);
     } else {
-        ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp);
+        ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
         if (ret < 0)
             goto done;
     }
 
     for (uint32_t c = 0; c < ncomp; c++) {
-        if (use_hw) {
+        if (use_hw && (pix_fmt == AV_PIX_FMT_XYZ12LE ||
+                       pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
+            pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
+            pitch_arr[c] = ctx->dev_pitch[c];
+        } else if (use_hw) {
             pixel_data[c] = frame->data[plane_map[c]];
             pitch_arr[c] = frame->linesize[plane_map[c]];
         } else {
@@ -2124,6 +2357,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     decoded_img.pixel_type = bpp == 1 ? NVJPEG2K_UINT8 : NVJPEG2K_UINT16;
     decoded_img.num_components = ncomp;
 
+    decode_pending = 1;
     st = ctx->fn.Decode(ctx->handle, ctx->decode_state, ctx->jpeg_stream,
                         &decoded_img, ctx->cuda_stream);
     if (st != NVJPEG2K_STATUS_SUCCESS) {
@@ -2152,14 +2386,24 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                       32, 8, 1, 0, ctx->cuda_stream, params, NULL);
             if (cr != CUDA_SUCCESS) {
                 av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: CUDA sample alignment failed (%d)\n", (int)cr);
-                if (ctx->cuda_stream && ctx->fn.StreamSynchronize)
-                    ctx->fn.StreamSynchronize(ctx->cuda_stream);
-                else
-                    ctx->fn.CtxSynchronize();
                 ret = AVERROR_EXTERNAL;
                 goto done;
             }
         }
+    }
+    if (use_hw && pix_fmt == AV_PIX_FMT_XYZ12LE) {
+        ret = pack_xyz12_cuda(avctx, ctx, frame,
+                              comp_info[0].component_width,
+                              comp_info[0].component_height);
+        if (ret < 0)
+            goto done;
+    }
+    if (use_hw && (pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
+        ret = pack_ya_cuda(avctx, ctx, frame,
+                           comp_info[0].component_width,
+                           comp_info[0].component_height, bpp);
+        if (ret < 0)
+            goto done;
     }
     if (!use_hw) {
         for (uint32_t c = 0; c < ncomp; c++) {
@@ -2178,6 +2422,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
         if (cr != CUDA_SUCCESS) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuStreamSynchronize failed (%d)\n", (int)cr);
+            ctx->cuda_unusable = 1;
             ret = AVERROR_EXTERNAL;
             goto done;
         }
@@ -2185,10 +2430,12 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         cr = ctx->fn.CtxSynchronize();
         if (cr != CUDA_SUCCESS) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuCtxSynchronize failed (%d)\n", (int)cr);
+            ctx->cuda_unusable = 1;
             ret = AVERROR_EXTERNAL;
             goto done;
         }
     }
+    decode_pending = 0;
 
     if (!use_hw)
         avctx->pix_fmt = pix_fmt;
@@ -2228,6 +2475,27 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     ret = avpkt->size;
 
 done:
+    /* nvjpeg2kDecode() submits asynchronous work even though it returns on
+     * the host. Drain it on every exit before the state can be reused or
+     * destroyed, including a failed DtoH enqueue. */
+    if (decode_pending) {
+        if (ctx->cuda_stream && ctx->fn.StreamSynchronize)
+            cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
+        else if (ctx->fn.CtxSynchronize)
+            cr = ctx->fn.CtxSynchronize();
+        else
+            cr = (CUresult)-1;
+        if (cr != CUDA_SUCCESS) {
+            av_log(avctx, AV_LOG_ERROR,
+                   "nvjpeg2k: CUDA work synchronization failed during error cleanup (%d)\n",
+                   (int)cr);
+            ctx->cuda_unusable = 1;
+            ret = AVERROR_EXTERNAL;
+            fallback = 0;
+            sticky = 0;
+        }
+        decode_pending = 0;
+    }
     if (fallback && sticky && sig.valid) {
         free_device_mem(ctx);
         ctx->unsupported_sig = sig;
@@ -2272,8 +2540,11 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
 {
     NVJPEG2KContext *ctx = avctx->priv_data;
     CUcontext saved = NULL;
+    CUresult cr;
     int switched = -1;
     int in_context = 0;
+    int cleanup_cuda = 0;
+    int retain_cuda_dlls = 0;
 
     if (ctx->dtoh_calls || ctx->pack_calls)
         av_log(avctx, AV_LOG_INFO,
@@ -2290,14 +2561,43 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
         switched = cuda_enter(avctx, ctx, &saved);
         if (switched >= 0)
             in_context = 1;
-        else
+        else {
             av_log(avctx, AV_LOG_WARNING,
-                   "nvjpeg2k: unable to enter CUDA context for resource destruction\n");
+                   "nvjpeg2k: first CUDA context entry failed during close; retrying resource destruction\n");
+            switched = cuda_enter(avctx, ctx, &saved);
+            if (switched >= 0)
+                in_context = 1;
+            else
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: unable to enter CUDA context for resource destruction\n");
+        }
     }
 
-    if (in_context) {
+    cleanup_cuda = in_context;
+    if (cleanup_cuda) {
+        if (ctx->cuda_unusable) {
+            if (ctx->cuda_stream && ctx->fn.StreamSynchronize)
+                cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
+            else if (ctx->fn.CtxSynchronize)
+                cr = ctx->fn.CtxSynchronize();
+            else
+                cr = (CUresult)-1;
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: final CUDA synchronization failed during close (%d); retaining CUDA resources\n",
+                       (int)cr);
+                cleanup_cuda = 0;
+            }
+        }
+    }
+
+    if (cleanup_cuda) {
         if (ctx->pack_module && ctx->fn.ModuleUnload)
             ctx->fn.ModuleUnload(ctx->pack_module);
+        if (ctx->xyz12_pack_module && ctx->fn.ModuleUnload)
+            ctx->fn.ModuleUnload(ctx->xyz12_pack_module);
+        if (ctx->ya_pack_module && ctx->fn.ModuleUnload)
+            ctx->fn.ModuleUnload(ctx->ya_pack_module);
         if (ctx->cuda_stream && ctx->fn.StreamDestroyCU) {
             CUresult cr = ctx->fn.StreamDestroyCU(ctx->cuda_stream);
             if (cr != CUDA_SUCCESS)
@@ -2324,7 +2624,17 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
         }
         free_device_mem(ctx);
     } else {
-        /* If we could not enter context (or have no context), free host buffers only */
+        /* Do not destroy asynchronous CUDA state when context entry or the
+         * final stream synchronization failed. Keep its DLLs loaded so any
+         * in-flight work cannot branch into unloaded NVIDIA code. */
+        retain_cuda_dlls = ctx->handle || ctx->decode_state || ctx->jpeg_stream ||
+                           ctx->cuda_stream || ctx->pack_module || ctx->xyz12_pack_module ||
+                           ctx->ya_pack_module;
+        for (int i = 0; i < MAX_COMPONENTS; i++)
+            retain_cuda_dlls |= !!ctx->dev_buf[i];
+        if (retain_cuda_dlls)
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: retaining CUDA resources and DLL references until process teardown\n");
         for (int i = 0; i < MAX_COMPONENTS; i++) {
             if (ctx->host_buf[i] && ctx->fn.MemFreeHost) {
                 ctx->fn.MemFreeHost(ctx->host_buf[i]);
@@ -2343,11 +2653,11 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     }
     if (!ctx->owns_cuda_ctx)
         ctx->cuda_ctx = NULL;
-    if (ctx->nvcuda_dll) {
+    if (ctx->nvcuda_dll && !retain_cuda_dlls) {
         FreeLibrary(ctx->nvcuda_dll);
         ctx->nvcuda_dll = NULL;
     }
-    if (ctx->nvjpeg2k_dll) {
+    if (ctx->nvjpeg2k_dll && !retain_cuda_dlls) {
         FreeLibrary(ctx->nvjpeg2k_dll);
         ctx->nvjpeg2k_dll = NULL;
     }
@@ -2421,6 +2731,7 @@ static const AVClass nvjpeg2k_class = {
 
 static const enum AVPixelFormat nvjpeg2k_pix_fmts[] = {
     AV_PIX_FMT_XYZ12LE,
+    AV_PIX_FMT_YA8, AV_PIX_FMT_YA16LE,
     AV_PIX_FMT_GBRP, AV_PIX_FMT_GBRP10LE, AV_PIX_FMT_GBRP12LE, AV_PIX_FMT_GBRP16LE,
     AV_PIX_FMT_GBRAP, AV_PIX_FMT_GBRAP10LE, AV_PIX_FMT_GBRAP12LE, AV_PIX_FMT_GBRAP16LE,
     AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUV420P12LE, AV_PIX_FMT_YUV420P16LE,
@@ -2452,7 +2763,10 @@ const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     CODEC_LONG_NAME("JPEG 2000 (NVIDIA GPU, nvJPEG2000)"),
     .p.type         = AVMEDIA_TYPE_VIDEO,
     .p.id           = AV_CODEC_ID_JPEG2000,
-    .p.capabilities = 0,
+    /* Each frame-thread instance owns its nvJPEG2000 state, parsed stream,
+     * CUDA stream, and hardware-frame references. Decode synchronizes before
+     * returning, so a thread's state is safe to reuse for its next frame. */
+    .p.capabilities = AV_CODEC_CAP_FRAME_THREADS,
     .p.priv_class   = &nvjpeg2k_class,
     .p.wrapper_name = "nvjpeg2k",
     CODEC_PIXFMTS_ARRAY(nvjpeg2k_pix_fmts),
