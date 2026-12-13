@@ -114,7 +114,33 @@ typedef struct {
     uint32_t             num_components;
 } nvjpeg2kImage_t;
 
+typedef enum {
+    NVJPEG2K_BACKEND_DEFAULT = 0,
+} nvjpeg2kBackend_t;
+
+typedef int (*nvjpeg2kDeviceMallocV2)(void *ctx, void **ptr, size_t size, void *stream);
+typedef int (*nvjpeg2kDeviceFreeV2)(void *ctx, void *ptr, size_t size, void *stream);
+typedef int (*nvjpeg2kPinnedMallocV2)(void *ctx, void **ptr, size_t size, void *stream);
+typedef int (*nvjpeg2kPinnedFreeV2)(void *ctx, void *ptr, size_t size, void *stream);
+
+typedef struct nvjpeg2kDeviceAllocatorV2 {
+    nvjpeg2kDeviceMallocV2 device_malloc;
+    nvjpeg2kDeviceFreeV2   device_free;
+    void                  *device_ctx;
+} nvjpeg2kDeviceAllocatorV2_t;
+
+typedef struct nvjpeg2kPinnedAllocatorV2 {
+    nvjpeg2kPinnedMallocV2 pinned_malloc;
+    nvjpeg2kPinnedFreeV2   pinned_free;
+    void                  *pinned_ctx;
+} nvjpeg2kPinnedAllocatorV2_t;
+
 typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kCreateSimple)(nvjpeg2kHandle_t *handle);
+typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kCreateV2)(
+    nvjpeg2kBackend_t backend,
+    nvjpeg2kDeviceAllocatorV2_t *dev_allocator,
+    nvjpeg2kPinnedAllocatorV2_t *pinned_allocator,
+    nvjpeg2kHandle_t *handle);
 typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kDestroy)(nvjpeg2kHandle_t handle);
 typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kDecodeStateCreate)(
     nvjpeg2kHandle_t handle, nvjpeg2kDecodeState_t *decode_state);
@@ -185,6 +211,7 @@ typedef CUresult (*PFN_nvjpeg_cuLaunchKernel)(void *function,
 
 typedef struct NVJPEG2KFunctions {
     PFN_nvjpeg2kCreateSimple                   CreateSimple;
+    PFN_nvjpeg2kCreateV2                       CreateV2;
     PFN_nvjpeg2kDestroy                        Destroy;
     PFN_nvjpeg2kDecodeStateCreate              DecodeStateCreate;
     PFN_nvjpeg2kDecodeStateDestroy             DecodeStateDestroy;

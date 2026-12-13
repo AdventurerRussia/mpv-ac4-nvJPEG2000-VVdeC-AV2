@@ -34,6 +34,7 @@
 #include "codec_internal.h"
 #include "hwconfig.h"
 #include "decode.h"
+#include "thread.h"
 #include "nvjpeg2k_pack.h"
 
 #include <inttypes.h>
@@ -76,10 +77,18 @@ typedef struct NVJPEG2KStreamSignature {
     uint8_t  sub_x[MAX_COMPONENTS];
     uint8_t  sub_y[MAX_COMPONENTS];
     uint8_t  bad_off;
+    uint8_t  bad_jp2;
     uint8_t  has_nlt3;
     uint8_t  nlt_type_mask;
     uint8_t  valid;
 } NVJPEG2KStreamSignature;
+
+#define NVJPEG2K_ALLOC_CACHE_SLOTS 16
+
+typedef struct NVJPEG2KCachedBlock {
+    void  *ptr;
+    size_t size;
+} NVJPEG2KCachedBlock;
 
 typedef struct NVJPEG2KContext {
     AVClass              *av_class;
@@ -128,6 +137,16 @@ typedef struct NVJPEG2KContext {
     size_t                dev_buf_h[MAX_COMPONENTS];
     void                 *host_buf[MAX_COMPONENTS];
     size_t                host_buf_size[MAX_COMPONENTS];
+    CUdeviceptr           sysmem_packed_dev;
+    size_t                sysmem_packed_pitch;
+    size_t                sysmem_packed_size;
+    void                 *sysmem_packed_host;
+    size_t                sysmem_packed_host_size;
+
+    NVJPEG2KCachedBlock   dev_cache[NVJPEG2K_ALLOC_CACHE_SLOTS];
+    int                   dev_cache_count;
+    NVJPEG2KCachedBlock   pinned_cache[NVJPEG2K_ALLOC_CACHE_SLOTS];
+    int                   pinned_cache_count;
 
     NVJPEG2KStreamSignature unsupported_sig;
     int                   has_unsupported_sig;
@@ -244,36 +263,63 @@ static int prepare_shift_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
 }
 
 /* XYZ12 is a packed, single-plane output. Decode its three components into
- * temporary device planes, then interleave and align them into the CUDA frame. */
+ * temporary device planes, then interleave and align them into the CUDA frame.
+ * Each thread processes 4 horizontal pixels using 64-bit coalesced loads/stores. */
 static const char nvjpeg2k_xyz12_ptx[] =
     ".version 6.0\n.target sm_52\n.address_size 64\n"
     ".visible .entry pack_xyz12(.param .u64 dst, .param .u64 dst_pitch, "
     ".param .u64 src_x, .param .u64 pitch_x, .param .u64 src_y, "
     ".param .u64 pitch_y, .param .u64 src_z, .param .u64 pitch_z, "
     ".param .u32 width, .param .u32 height) {\n"
-    ".reg .pred %p<3>; .reg .b32 %r<12>; .reg .b64 %rd<20>;\n"
+    ".reg .pred %p<4>; .reg .b32 %r<16>; .reg .b64 %rd<36>;\n"
     "ld.param.u64 %rd0,[dst]; ld.param.u64 %rd1,[dst_pitch];\n"
     "ld.param.u64 %rd2,[src_x]; ld.param.u64 %rd3,[pitch_x];\n"
     "ld.param.u64 %rd4,[src_y]; ld.param.u64 %rd5,[pitch_y];\n"
     "ld.param.u64 %rd6,[src_z]; ld.param.u64 %rd7,[pitch_z];\n"
     "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
     "mov.u32 %r2,%ctaid.x; mov.u32 %r3,%ntid.x; mov.u32 %r4,%tid.x;\n"
-    "mad.lo.u32 %r5,%r2,%r3,%r4; mov.u32 %r2,%ctaid.y;\n"
-    "mov.u32 %r3,%ntid.y; mov.u32 %r4,%tid.y; mad.lo.u32 %r6,%r2,%r3,%r4;\n"
+    "mad.lo.u32 %r5,%r2,%r3,%r4; shl.b32 %r5,%r5,2;\n"
+    "mov.u32 %r2,%ctaid.y; mov.u32 %r3,%ntid.y; mov.u32 %r4,%tid.y;\n"
+    "mad.lo.u32 %r6,%r2,%r3,%r4;\n"
     "setp.ge.u32 %p0,%r5,%r0; setp.ge.u32 %p1,%r6,%r1; or.pred %p0,%p0,%p1;\n"
-    "@%p0 bra DONE; cvt.u64.u32 %rd8,%r6; mul.lo.u64 %rd9,%rd8,%rd1;\n"
+    "@%p0 bra DONE;\n"
+    "cvt.u64.u32 %rd8,%r6; mul.lo.u64 %rd9,%rd8,%rd1;\n"
     "mul.wide.u32 %rd10,%r5,6; add.u64 %rd11,%rd0,%rd9; add.u64 %rd11,%rd11,%rd10;\n"
-    "mul.wide.u32 %rd12,%r5,2; mul.lo.u64 %rd13,%rd8,%rd3;\n"
-    "add.u64 %rd13,%rd2,%rd13; add.u64 %rd13,%rd13,%rd12; ld.global.u16 %r7,[%rd13];\n"
-    "mul.lo.u64 %rd14,%rd8,%rd5; add.u64 %rd14,%rd4,%rd14;\n"
-    "add.u64 %rd14,%rd14,%rd12; ld.global.u16 %r8,[%rd14];\n"
-    "mul.lo.u64 %rd15,%rd8,%rd7; add.u64 %rd15,%rd6,%rd15;\n"
-    "add.u64 %rd15,%rd15,%rd12; ld.global.u16 %r9,[%rd15];\n"
-    "and.b32 %r7,%r7,4095; shl.b32 %r7,%r7,4;\n"
-    "and.b32 %r8,%r8,4095; shl.b32 %r8,%r8,4;\n"
+    "mul.wide.u32 %rd12,%r5,2;\n"
+    "mul.lo.u64 %rd13,%rd8,%rd3; add.u64 %rd13,%rd2,%rd13; add.u64 %rd13,%rd13,%rd12;\n"
+    "mul.lo.u64 %rd14,%rd8,%rd5; add.u64 %rd14,%rd4,%rd14; add.u64 %rd14,%rd14,%rd12;\n"
+    "mul.lo.u64 %rd15,%rd8,%rd7; add.u64 %rd15,%rd6,%rd15; add.u64 %rd15,%rd15,%rd12;\n"
+    "add.u32 %r7,%r5,3; setp.ge.u32 %p2,%r7,%r0; @%p2 bra TAIL;\n"
+    "ld.global.u64 %rd16,[%rd13]; ld.global.u64 %rd17,[%rd14]; ld.global.u64 %rd18,[%rd15];\n"
+    "and.b64 %rd16,%rd16,0x0fff0fff0fff0fff; shl.b64 %rd16,%rd16,4;\n"
+    "and.b64 %rd17,%rd17,0x0fff0fff0fff0fff; shl.b64 %rd17,%rd17,4;\n"
+    "and.b64 %rd18,%rd18,0x0fff0fff0fff0fff; shl.b64 %rd18,%rd18,4;\n"
+    /* q0 = x0 | (y0<<16) | (z0<<32) | (x1<<48) */
+    "and.b64 %rd19,%rd16,0xffff;\n"
+    "and.b64 %rd20,%rd17,0xffff; shl.b64 %rd20,%rd20,16; or.b64 %rd19,%rd19,%rd20;\n"
+    "and.b64 %rd20,%rd18,0xffff; shl.b64 %rd20,%rd20,32; or.b64 %rd19,%rd19,%rd20;\n"
+    "and.b64 %rd20,%rd16,0xffff0000; shl.b64 %rd20,%rd20,32; or.b64 %rd19,%rd19,%rd20;\n"
+    /* q1 = y1 | (z1<<16) | (x2<<32) | (y2<<48) */
+    "shr.u64 %rd21,%rd17,16; and.b64 %rd21,%rd21,0xffff;\n"
+    "and.b64 %rd20,%rd18,0xffff0000; or.b64 %rd21,%rd21,%rd20;\n"
+    "and.b64 %rd20,%rd16,0xffff00000000; or.b64 %rd21,%rd21,%rd20;\n"
+    "and.b64 %rd20,%rd17,0xffff00000000; shl.b64 %rd20,%rd20,16; or.b64 %rd21,%rd21,%rd20;\n"
+    /* q2 = z2 | (x3<<16) | (y3<<32) | (z3<<48) */
+    "shr.u64 %rd22,%rd18,32; and.b64 %rd22,%rd22,0xffff;\n"
+    "shr.u64 %rd20,%rd16,48; shl.b64 %rd20,%rd20,16; or.b64 %rd22,%rd22,%rd20;\n"
+    "shr.u64 %rd20,%rd17,48; shl.b64 %rd20,%rd20,32; or.b64 %rd22,%rd22,%rd20;\n"
+    "and.b64 %rd20,%rd18,0xffff000000000000; or.b64 %rd22,%rd22,%rd20;\n"
+    "st.global.u64 [%rd11],%rd19; st.global.u64 [%rd11+8],%rd21; st.global.u64 [%rd11+16],%rd22;\n"
+    "bra DONE;\n"
+    "TAIL: mov.u32 %r8,0;\n"
+    "LOOP: ld.global.u16 %r9,[%rd13]; ld.global.u16 %r10,[%rd14]; ld.global.u16 %r11,[%rd15];\n"
     "and.b32 %r9,%r9,4095; shl.b32 %r9,%r9,4;\n"
-    "st.global.u16 [%rd11],%r7; st.global.u16 [%rd11+2],%r8;\n"
-    "st.global.u16 [%rd11+4],%r9;\n"
+    "and.b32 %r10,%r10,4095; shl.b32 %r10,%r10,4;\n"
+    "and.b32 %r11,%r11,4095; shl.b32 %r11,%r11,4;\n"
+    "st.global.u16 [%rd11],%r9; st.global.u16 [%rd11+2],%r10; st.global.u16 [%rd11+4],%r11;\n"
+    "add.u32 %r5,%r5,1; add.u64 %rd11,%rd11,6;\n"
+    "add.u64 %rd13,%rd13,2; add.u64 %rd14,%rd14,2; add.u64 %rd15,%rd15,2;\n"
+    "setp.lt.u32 %p3,%r5,%r0; @%p3 bra LOOP;\n"
     "DONE: ret; }\n";
 
 static int prepare_xyz12_pack_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx)
@@ -297,14 +343,13 @@ static int prepare_xyz12_pack_kernel(AVCodecContext *avctx, NVJPEG2KContext *ctx
     return 0;
 }
 
-static int pack_xyz12_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
-                           AVFrame *frame, uint32_t width, uint32_t height)
+static int pack_xyz12_cuda_buf(AVCodecContext *avctx, NVJPEG2KContext *ctx,
+                               CUdeviceptr dst, uint64_t dst_pitch,
+                               uint32_t width, uint32_t height)
 {
-    CUdeviceptr dst = (CUdeviceptr)(uintptr_t)frame->data[0];
     CUdeviceptr src_x = ctx->dev_buf[0];
     CUdeviceptr src_y = ctx->dev_buf[1];
     CUdeviceptr src_z = ctx->dev_buf[2];
-    uint64_t dst_pitch = (uint64_t)frame->linesize[0];
     uint64_t pitch_x = (uint64_t)ctx->dev_pitch[0];
     uint64_t pitch_y = (uint64_t)ctx->dev_pitch[1];
     uint64_t pitch_z = (uint64_t)ctx->dev_pitch[2];
@@ -317,7 +362,7 @@ static int pack_xyz12_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         return AVERROR_INVALIDDATA;
 
     cr = ctx->fn.LaunchKernel(ctx->xyz12_pack_kernel,
-                              (width + 31) / 32, (height + 7) / 8, 1,
+                              (width + 127) / 128, (height + 7) / 8, 1,
                               32, 8, 1, 0, ctx->cuda_stream, params, NULL);
     if (cr != CUDA_SUCCESS) {
         av_log(avctx, AV_LOG_ERROR,
@@ -325,6 +370,14 @@ static int pack_xyz12_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         return AVERROR_EXTERNAL;
     }
     return 0;
+}
+
+static int pack_xyz12_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
+                           AVFrame *frame, uint32_t width, uint32_t height)
+{
+    return pack_xyz12_cuda_buf(avctx, ctx,
+                               (CUdeviceptr)(uintptr_t)frame->data[0],
+                               (uint64_t)frame->linesize[0], width, height);
 }
 
 /* YA is stored as two component buffers by nvJPEG2000 but FFmpeg's YA
@@ -419,9 +472,12 @@ static int pack_ya_cuda(AVCodecContext *avctx, NVJPEG2KContext *ctx,
 
 static int nvjpeg2k_compute_pool_size(const AVCodecContext *avctx, int hw_pool_size)
 {
+    int base = 2;
     if (hw_pool_size > 0)
         return hw_pool_size;
-    return 2 + (avctx->extra_hw_frames > 0 ? avctx->extra_hw_frames : 0);
+    if ((avctx->active_thread_type & FF_THREAD_FRAME) && avctx->thread_count > 1)
+        base = avctx->thread_count + 1;
+    return base + (avctx->extra_hw_frames > 0 ? avctx->extra_hw_frames : 0);
 }
 
 static int nvjpeg2k_prepare_hw_frames(AVCodecContext *avctx,
@@ -504,6 +560,7 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
            !memcmp(a->sub_x, b->sub_x, sizeof(a->sub_x)) &&
            !memcmp(a->sub_y, b->sub_y, sizeof(a->sub_y)) &&
            a->bad_off == b->bad_off &&
+           a->bad_jp2 == b->bad_jp2 &&
            a->has_nlt3 == b->has_nlt3 &&
            a->nlt_type_mask == b->nlt_type_mask;
 }
@@ -1110,6 +1167,22 @@ static void free_device_mem(NVJPEG2KContext *ctx)
             ctx->host_buf_size[i] = 0;
         }
     }
+    if (ctx->sysmem_packed_dev && ctx->fn.MemFree) {
+        ctx->fn.MemFree(ctx->sysmem_packed_dev);
+        ctx->sysmem_packed_dev = 0;
+        ctx->sysmem_packed_pitch = 0;
+        ctx->sysmem_packed_size = 0;
+    }
+    if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost) {
+        ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
+        ctx->sysmem_packed_host = NULL;
+        ctx->sysmem_packed_host_size = 0;
+    }
+}
+
+static uint16_t rb16(const uint8_t *p)
+{
+    return ((uint16_t)p[0] << 8) | p[1];
 }
 
 static uint32_t rb32(const uint8_t *p)
@@ -1225,7 +1298,83 @@ static int attach_jp2_icc_profile(AVCodecContext *avctx, AVFrame *frame,
     return 0;
 }
 
-static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int *bad_off, int *has_nlt3,
+static void parse_jp2_boxes(const uint8_t *data, int size, int *bad_jp2, AVRational *sar)
+{
+    const uint8_t *header, *cdef, *res, *resc;
+    size_t header_size, cdef_size, res_size, resc_size, dummy;
+
+    *bad_jp2 = 0;
+    *sar = (AVRational){ 0, 1 };
+    if (!is_jp2_container(data, size))
+        return;
+
+    header = find_jp2_box(data, size, "jp2h", &header_size);
+    if (!header)
+        return;
+
+    if (find_jp2_box(header, header_size, "pclr", &dummy) ||
+        find_jp2_box(header, header_size, "cmap", &dummy))
+        *bad_jp2 = 1;
+
+    cdef = find_jp2_box(header, header_size, "cdef", &cdef_size);
+    if (cdef && cdef_size >= 2) {
+        uint16_t n = rb16(cdef);
+        if (2 + (size_t)n * 6 > cdef_size) {
+            *bad_jp2 = 1;
+        } else {
+            for (uint16_t k = 0; k < n; k++) {
+                uint16_t cn   = rb16(cdef + 2 + k * 6);
+                uint16_t typ  = rb16(cdef + 4 + k * 6);
+                uint16_t asoc = rb16(cdef + 6 + k * 6);
+                if (cn >= 4 || (typ != 0 && typ != 1) ||
+                    (typ == 0 && asoc != cn + 1) ||
+                    (typ == 1 && asoc != 0)) {
+                    *bad_jp2 = 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    res = find_jp2_box(header, header_size, "res ", &res_size);
+    if (res) {
+        resc = find_jp2_box(res, res_size, "resc", &resc_size);
+        if (!resc || resc_size < 10)
+            resc = find_jp2_box(res, res_size, "resd", &resc_size);
+        if (resc && resc_size >= 10) {
+            uint64_t vnum = rb16(resc);
+            uint64_t vden = rb16(resc + 2);
+            uint64_t hnum = rb16(resc + 4);
+            uint64_t hden = rb16(resc + 6);
+            int vexp = (int8_t)resc[8];
+            int hexp = (int8_t)resc[9];
+            if (vnum && vden && hnum && hden) {
+                if (vexp > hexp) {
+                    vexp -= hexp;
+                    hexp = 0;
+                } else {
+                    hexp -= vexp;
+                    vexp = 0;
+                }
+                if (hexp <= 9 && vexp <= 9) {
+                    uint64_t hscale = 1, vscale = 1;
+                    for (int e = 0; e < hexp; e++) hscale *= 10;
+                    for (int e = 0; e < vexp; e++) vscale *= 10;
+                    if (hnum * vden <= (uint64_t)INT64_MAX / hscale &&
+                        vnum * hden <= (uint64_t)INT64_MAX / vscale) {
+                        av_reduce(&sar->den, &sar->num,
+                                  (int64_t)(hnum * vden * hscale),
+                                  (int64_t)(vnum * hden * vscale),
+                                  INT32_MAX);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int *bad_off,
+                        int *bad_jp2, AVRational *jp2_sar, int *has_nlt3,
                         NVJPEG2KStreamSignature *sig)
 {
     const uint8_t *cs;
@@ -1234,9 +1383,14 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
     *rsiz = -1;
     *mct = -1;
     *bad_off = 0;
+    *bad_jp2 = 0;
+    *jp2_sar = (AVRational){ 0, 1 };
     *has_nlt3 = 0;
     if (sig)
         memset(sig, 0, sizeof(*sig));
+    parse_jp2_boxes(data, size, bad_jp2, jp2_sar);
+    if (sig)
+        sig->bad_jp2 = (uint8_t)*bad_jp2;
     cs = find_codestream(data, size, &cs_size);
     if (cs_size < 2 || cs[0] != 0xFF || cs[1] != 0x4F)
         return;
@@ -1289,17 +1443,14 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
             }
         } else if (marker == 0x52 && len >= 7) {
             *mct = cs[i + 6];
-        } else if (marker == 0x54) {
-            /* NLT marker segment (ISO/IEC 15444-2 Annex A.4.10) */
-            /* Each record is Cnlt (16-bit), Tnlt, BDnlt. */
-            for (int nlt_offset = 4; nlt_offset + 1 < len; nlt_offset += 4) {
-                unsigned nlt_type = cs[i + nlt_offset];
-                if (nlt_type < 8)
-                    nlt_type_mask |= (uint8_t)(1u << nlt_type);
-                if (nlt_type == 3) {
-                    *has_nlt3 = 1;
-                }
-            }
+        } else if (marker == 0x76 && len >= 6) {
+            /* NLT marker segment (ISO/IEC 15444-2 Annex A.3.10):
+             * Lnlt (2), Cnlt (2), BDnlt (1), Tnlt (1), [STnlt...]. */
+            unsigned nlt_type = cs[i + 5];
+            if (nlt_type < 8)
+                nlt_type_mask |= (uint8_t)(1u << nlt_type);
+            if (nlt_type == 3)
+                *has_nlt3 = 1;
             if (sig) {
                 sig->has_nlt3 = (uint8_t)*has_nlt3;
                 sig->nlt_type_mask = nlt_type_mask;
@@ -1754,10 +1905,12 @@ fail:
 }
 
 static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
-                       AVFrame *frame, AVPacket *avpkt)
+                       AVFrame *frame, int *got_frame, AVPacket *avpkt)
 {
     const AVCodec *codec;
     int ret;
+
+    *got_frame = 0;
 
     if (!ctx->sw) {
         codec = avcodec_find_decoder_by_name("jpeg2000");
@@ -1780,7 +1933,10 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         ctx->sw->pkt_timebase = avctx->pkt_timebase;
         ctx->sw->max_pixels = avctx->max_pixels;
         ctx->sw->thread_type = FF_THREAD_SLICE;
-        ctx->sw->thread_count = avctx->thread_count > 1 ? avctx->thread_count : 0;
+        if (avctx->active_thread_type & FF_THREAD_FRAME)
+            ctx->sw->thread_count = 1;
+        else
+            ctx->sw->thread_count = avctx->thread_count > 0 ? avctx->thread_count : 0;
         ret = avcodec_open2(ctx->sw, codec, NULL);
         if (ret < 0) {
             avcodec_free_context(&ctx->sw);
@@ -1805,6 +1961,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     if (ret < 0)
         return ret;
     ret = avcodec_receive_frame(ctx->sw, frame);
+    if (ret == AVERROR(EAGAIN))
+        return avpkt->size;
     if (ret < 0)
         return ret;
     if (frame->format == AV_PIX_FMT_XYZ12LE)
@@ -1820,6 +1978,7 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     if (ret < 0)
         return ret;
 
+    *got_frame = 1;
     return avpkt->size;
 }
 
@@ -1906,6 +2065,70 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
     return 0;
 }
 
+static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
+{
+    NVJPEG2KContext *ctx = opaque;
+    CUdeviceptr dptr = 0;
+    (void)stream;
+    for (int i = 0; i < ctx->dev_cache_count; i++) {
+        if (ctx->dev_cache[i].size >= size && ctx->dev_cache[i].size <= size * 2) {
+            *ptr = ctx->dev_cache[i].ptr;
+            ctx->dev_cache[i] = ctx->dev_cache[--ctx->dev_cache_count];
+            return 0;
+        }
+    }
+    if (!ctx->fn.MemAlloc || ctx->fn.MemAlloc(&dptr, size) != CUDA_SUCCESS)
+        return -1;
+    *ptr = (void *)(uintptr_t)dptr;
+    return 0;
+}
+
+static int nv_dev_free(void *opaque, void *ptr, size_t size, void *stream)
+{
+    NVJPEG2KContext *ctx = opaque;
+    (void)stream;
+    if (!ptr)
+        return 0;
+    if (ctx->dev_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->dev_cache[ctx->dev_cache_count++] = (NVJPEG2KCachedBlock){ ptr, size };
+        return 0;
+    }
+    if (ctx->fn.MemFree)
+        ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr);
+    return 0;
+}
+
+static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)
+{
+    NVJPEG2KContext *ctx = opaque;
+    (void)stream;
+    for (int i = 0; i < ctx->pinned_cache_count; i++) {
+        if (ctx->pinned_cache[i].size >= size && ctx->pinned_cache[i].size <= size * 2) {
+            *ptr = ctx->pinned_cache[i].ptr;
+            ctx->pinned_cache[i] = ctx->pinned_cache[--ctx->pinned_cache_count];
+            return 0;
+        }
+    }
+    if (!ctx->fn.MemAllocHost || ctx->fn.MemAllocHost(ptr, size) != CUDA_SUCCESS)
+        return -1;
+    return 0;
+}
+
+static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)
+{
+    NVJPEG2KContext *ctx = opaque;
+    (void)stream;
+    if (!ptr)
+        return 0;
+    if (ctx->pinned_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->pinned_cache[ctx->pinned_cache_count++] = (NVJPEG2KCachedBlock){ ptr, size };
+        return 0;
+    }
+    if (ctx->fn.MemFreeHost)
+        ctx->fn.MemFreeHost(ptr);
+    return 0;
+}
+
 static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
 {
     NVJPEG2KContext *ctx = avctx->priv_data;
@@ -1939,6 +2162,8 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     LOAD_SYM(ctx->nvjpeg2k_dll, "nvjpeg2k_0.dll", Decode, "nvjpeg2kDecode");
     LOAD_SYM(ctx->nvjpeg2k_dll, "nvjpeg2k_0.dll", GetProperty, "nvjpeg2kGetProperty");
     LOAD_SYM(ctx->nvjpeg2k_dll, "nvjpeg2k_0.dll", StreamGetColorSpace, "nvjpeg2kStreamGetColorSpace");
+    load_sym(avctx, ctx->nvjpeg2k_dll, "nvjpeg2k_0.dll",
+             "nvjpeg2kCreateV2", (void **)&ctx->fn.CreateV2);
     load_sym(avctx, ctx->nvjpeg2k_dll, "nvjpeg2k_0.dll",
              "nvjpeg2kStreamGetComponentNLTInfo",
              (void **)&ctx->fn.StreamGetComponentNLTInfo);
@@ -2034,7 +2259,23 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     if (switched < 0)
         return AVERROR_EXTERNAL;
 
-    st = ctx->fn.CreateSimple(&ctx->handle);
+    if (ctx->fn.CreateV2) {
+        nvjpeg2kDeviceAllocatorV2_t dev_alloc = {
+            .device_malloc = nv_dev_malloc,
+            .device_free   = nv_dev_free,
+            .device_ctx    = ctx,
+        };
+        nvjpeg2kPinnedAllocatorV2_t pin_alloc = {
+            .pinned_malloc = nv_pinned_malloc,
+            .pinned_free   = nv_pinned_free,
+            .pinned_ctx    = ctx,
+        };
+        st = ctx->fn.CreateV2(NVJPEG2K_BACKEND_DEFAULT, &dev_alloc, &pin_alloc, &ctx->handle);
+        if (st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED)
+            st = ctx->fn.CreateSimple(&ctx->handle);
+    } else {
+        st = ctx->fn.CreateSimple(&ctx->handle);
+    }
     if (st == NVJPEG2K_STATUS_ARCH_MISMATCH) {
         av_log(avctx, AV_LOG_INFO, "nvjpeg2k: GPU architecture is not supported\n");
         cuda_leave(ctx, saved, switched);
@@ -2088,7 +2329,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
     int use_hw = 0, decode_pending = 0;
     CUcontext saved = NULL;
-    int rsiz = -1, mct = -1, bad_off = 0, has_nlt3 = 0, bpp, prec;
+    int rsiz = -1, mct = -1, bad_off = 0, bad_jp2 = 0, has_nlt3 = 0, bpp, prec;
+    AVRational jp2_sar = { 0, 1 };
     uint32_t ncomp;
     enum AVPixelFormat pix_fmt;
     enum NVColor col;
@@ -2099,36 +2341,28 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     if (!avpkt->size)
         return 0;
 
-    parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off, &has_nlt3, &sig);
+    parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off,
+                &bad_jp2, &jp2_sar, &has_nlt3, &sig);
 
-    /* Track the current codestream profile across format changes. */
+    /* Track the current codestream profile and JP2 SAR across format changes. */
     if (rsiz >= 0)
         avctx->profile = rsiz & 0x3fff;
+    if (jp2_sar.num > 0 && jp2_sar.den > 0)
+        avctx->sample_aspect_ratio = jp2_sar;
 
     /* A failed stream synchronization does not establish that the nvJPEG2K
      * state is safe to reuse. Keep decoding subsequent packets in software. */
-    if (ctx->cuda_unusable) {
-        ret = sw_fallback(avctx, ctx, frame, avpkt);
-        if (ret >= 0)
-            *got_frame = 1;
-        return ret;
-    }
+    if (ctx->cuda_unusable)
+        return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
 
     if (ctx->has_unsupported_sig && sig.valid) {
-        if (sig_matches(&ctx->unsupported_sig, &sig)) {
-            ret = sw_fallback(avctx, ctx, frame, avpkt);
-            if (ret >= 0)
-                *got_frame = 1;
-            return ret;
-        }
+        if (sig_matches(&ctx->unsupported_sig, &sig))
+            return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
         /* Signature changed: reset sticky state and try GPU decode on the new stream */
         ctx->has_unsupported_sig = 0;
         ctx->force_sw = 0;
     } else if (ctx->force_sw && !sig.valid) {
-        ret = sw_fallback(avctx, ctx, frame, avpkt);
-        if (ret >= 0)
-            *got_frame = 1;
-        return ret;
+        return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
     }
 
     if ((switched = cuda_enter(avctx, ctx, &saved)) < 0)
@@ -2137,6 +2371,13 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     if (bad_off) {
         av_log(avctx, AV_LOG_INFO,
                "nvjpeg2k: non-zero image/tile offset is not supported on the GPU\n");
+        fallback = 1;
+        sticky = 1;
+        goto done;
+    }
+    if (bad_jp2) {
+        av_log(avctx, AV_LOG_INFO,
+               "nvjpeg2k: JP2 palette/channel definition is not supported on the GPU\n");
         fallback = 1;
         sticky = 1;
         goto done;
@@ -2229,7 +2470,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                        "using software fallback\n", c);
                 fallback = 1;
                 sticky = 1;
-                sig.has_nlt3 = 1;
                 goto done;
             }
         }
@@ -2310,6 +2550,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             } else {
                 use_hw = 1;
                 avctx->pix_fmt = AV_PIX_FMT_CUDA;
+                ff_thread_finish_setup(avctx);
                 ret = av_hwframe_get_buffer(ctx->hw_frames_ref, frame, 0);
                 if (ret < 0) {
                     av_log(avctx, AV_LOG_WARNING,
@@ -2323,8 +2564,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         }
     } else {
         ctx->neg_valid = 0;
+        av_buffer_unref(&avctx->hw_frames_ctx);
     }
 
+    int sysmem_gpu_xyz12 = 0;
     bpp = prec <= 8 ? 1 : 2;
     if (use_hw && (pix_fmt == AV_PIX_FMT_XYZ12LE ||
                    pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
@@ -2333,6 +2576,42 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             goto done;
     } else if (use_hw) {
         free_device_mem(ctx);
+    } else if (pix_fmt == AV_PIX_FMT_XYZ12LE && prepare_xyz12_pack_kernel(avctx, ctx)) {
+        uint32_t pw = comp_info[0].component_width;
+        uint32_t ph = comp_info[0].component_height;
+        size_t packed_row = (size_t)pw * 6;
+        size_t packed_pitch = (packed_row + 255u) & ~(size_t)255;
+        size_t packed_total = packed_pitch * (size_t)ph;
+        ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
+        if (ret < 0)
+            goto done;
+        if (!ctx->sysmem_packed_dev || ctx->sysmem_packed_size < packed_total) {
+            CUdeviceptr new_dev = 0;
+            if (ctx->fn.MemAlloc && ctx->fn.MemAlloc(&new_dev, packed_total) == CUDA_SUCCESS && new_dev) {
+                if (ctx->sysmem_packed_dev && ctx->fn.MemFree)
+                    ctx->fn.MemFree(ctx->sysmem_packed_dev);
+                ctx->sysmem_packed_dev = new_dev;
+                ctx->sysmem_packed_size = packed_total;
+            }
+        }
+        if (!ctx->sysmem_packed_host || ctx->sysmem_packed_host_size < packed_total) {
+            void *new_host = NULL;
+            if (ctx->fn.MemAllocHost && ctx->fn.MemAllocHost(&new_host, packed_total) == CUDA_SUCCESS && new_host) {
+                if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost)
+                    ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
+                ctx->sysmem_packed_host = new_host;
+                ctx->sysmem_packed_host_size = packed_total;
+            }
+        }
+        if (ctx->sysmem_packed_dev && ctx->sysmem_packed_host &&
+            ctx->sysmem_packed_size >= packed_total && ctx->sysmem_packed_host_size >= packed_total) {
+            ctx->sysmem_packed_pitch = packed_pitch;
+            sysmem_gpu_xyz12 = 1;
+        } else {
+            ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
+            if (ret < 0)
+                goto done;
+        }
     } else {
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
         if (ret < 0)
@@ -2405,7 +2684,24 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         if (ret < 0)
             goto done;
     }
-    if (!use_hw) {
+    if (!use_hw && sysmem_gpu_xyz12) {
+        ret = pack_xyz12_cuda_buf(avctx, ctx, ctx->sysmem_packed_dev,
+                                  (uint64_t)ctx->sysmem_packed_pitch,
+                                  comp_info[0].component_width,
+                                  comp_info[0].component_height);
+        if (ret < 0)
+            goto done;
+        size_t total = ctx->sysmem_packed_pitch * comp_info[0].component_height;
+        cr = ctx->fn.MemcpyDtoHAsync(ctx->sysmem_packed_host, ctx->sysmem_packed_dev,
+                                     total, ctx->cuda_stream);
+        if (cr != CUDA_SUCCESS) {
+            av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuMemcpyDtoHAsync failed (%d)\n", (int)cr);
+            ret = AVERROR_EXTERNAL;
+            goto done;
+        }
+        ctx->dtoh_calls++;
+        ctx->dtoh_bytes += total;
+    } else if (!use_hw) {
         for (uint32_t c = 0; c < ncomp; c++) {
             size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
             cr = ctx->fn.MemcpyDtoHAsync(ctx->host_buf[c], ctx->dev_buf[c], total, ctx->cuda_stream);
@@ -2417,6 +2713,14 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             ctx->dtoh_calls++;
             ctx->dtoh_bytes += total;
         }
+    }
+    if (use_hw) {
+        ret = ff_decode_frame_props(avctx, frame);
+        if (ret < 0) {
+            av_frame_unref(frame);
+            goto done;
+        }
+        set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
     }
     if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
         cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
@@ -2444,8 +2748,18 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         ret = ff_get_buffer(avctx, frame, 0);
         if (ret < 0)
             goto done;
-        ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
-                         comp_info, bpp, col, jp2_cs);
+        if (sysmem_gpu_xyz12) {
+            av_image_copy_plane(frame->data[0], frame->linesize[0],
+                                (const uint8_t *)ctx->sysmem_packed_host,
+                                (int)ctx->sysmem_packed_pitch,
+                                (int)comp_info[0].component_width * 6,
+                                (int)comp_info[0].component_height);
+            set_dcp_color_metadata(frame);
+            ret = 0;
+        } else {
+            ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
+                             comp_info, bpp, col, jp2_cs);
+        }
         if (ret >= 0) {
             ctx->pack_calls++;
             for (uint32_t c = 0; c < ncomp; c++)
@@ -2453,8 +2767,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                    comp_info[c].component_height * bpp;
         }
     } else {
-        set_color_metadata(avctx, frame, av_pix_fmt_desc_get(pix_fmt),
-                           col, jp2_cs, ncomp);
         ret = 0;
     }
     if (ret == AVERROR_PATCHWELCOME) {
@@ -2498,18 +2810,23 @@ done:
     }
     if (fallback && sticky && sig.valid) {
         free_device_mem(ctx);
+        for (int i = 0; i < ctx->dev_cache_count; i++) {
+            if (ctx->dev_cache[i].ptr && ctx->fn.MemFree)
+                ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[i].ptr);
+        }
+        ctx->dev_cache_count = 0;
+        for (int i = 0; i < ctx->pinned_cache_count; i++) {
+            if (ctx->pinned_cache[i].ptr && ctx->fn.MemFreeHost)
+                ctx->fn.MemFreeHost(ctx->pinned_cache[i].ptr);
+        }
+        ctx->pinned_cache_count = 0;
         ctx->unsupported_sig = sig;
         ctx->has_unsupported_sig = 1;
         ctx->force_sw = 1;
     }
     cuda_leave(ctx, saved, switched);
-    if (fallback) {
-        ret = sw_fallback(avctx, ctx, frame, avpkt);
-        if (ret >= 0)
-            *got_frame = 1;
-        else
-            *got_frame = 0;
-    }
+    if (fallback)
+        ret = sw_fallback(avctx, ctx, frame, got_frame, avpkt);
     return ret;
 }
 
@@ -2623,6 +2940,16 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
             ctx->handle = NULL;
         }
         free_device_mem(ctx);
+        for (int i = 0; i < ctx->dev_cache_count; i++) {
+            if (ctx->dev_cache[i].ptr && ctx->fn.MemFree)
+                ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[i].ptr);
+        }
+        ctx->dev_cache_count = 0;
+        for (int i = 0; i < ctx->pinned_cache_count; i++) {
+            if (ctx->pinned_cache[i].ptr && ctx->fn.MemFreeHost)
+                ctx->fn.MemFreeHost(ctx->pinned_cache[i].ptr);
+        }
+        ctx->pinned_cache_count = 0;
     } else {
         /* Do not destroy asynchronous CUDA state when context entry or the
          * final stream synchronization failed. Keep its DLLs loaded so any
@@ -2647,8 +2974,10 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     /* Restore prior context only if we switched away from a different context */
     cuda_leave(ctx, saved, switched);
 
-    if (ctx->cuda_ctx && ctx->owns_cuda_ctx && ctx->fn.PrimaryCtxRelease) {
+    if (ctx->cuda_ctx && ctx->owns_cuda_ctx && !retain_cuda_dlls && ctx->fn.PrimaryCtxRelease) {
         ctx->fn.PrimaryCtxRelease(ctx->cuda_dev);
+        ctx->cuda_ctx = NULL;
+    } else if (ctx->owns_cuda_ctx) {
         ctx->cuda_ctx = NULL;
     }
     if (!ctx->owns_cuda_ctx)
@@ -2665,6 +2994,28 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     /* Optionally restore GPU Power Management Mode (nvapi_restore=1) */
     nvapi_restore_pstate(avctx, ctx);
 
+    return 0;
+}
+
+static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
+                                         const AVCodecContext *src)
+{
+    NVJPEG2KContext *dst_ctx = dst->priv_data;
+    const NVJPEG2KContext *src_ctx = src->priv_data;
+    int ret;
+
+    if (dst == src)
+        return 0;
+
+    ret = av_buffer_replace(&dst_ctx->hw_frames_ref, src_ctx->hw_frames_ref);
+    if (ret < 0)
+        return ret;
+    dst_ctx->hw_sw_format   = src_ctx->hw_sw_format;
+    dst_ctx->neg_valid      = src_ctx->neg_valid;
+    dst_ctx->neg_sw_pix_fmt = src_ctx->neg_sw_pix_fmt;
+    dst_ctx->neg_selected   = src_ctx->neg_selected;
+    dst_ctx->neg_width      = src_ctx->neg_width;
+    dst_ctx->neg_height     = src_ctx->neg_height;
     return 0;
 }
 
@@ -2777,6 +3128,9 @@ const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     .init           = nvjpeg2k_decode_init,
     .close          = nvjpeg2k_decode_close,
     .flush          = nvjpeg2k_decode_flush,
+#ifdef _WIN32
+    UPDATE_THREAD_CONTEXT(nvjpeg2k_update_thread_context),
+#endif
     FF_CODEC_DECODE_CB(nvjpeg2k_decode_frame),
     .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | FF_CODEC_CAP_INIT_CLEANUP |
                       FF_CODEC_CAP_ICC_PROFILES,
