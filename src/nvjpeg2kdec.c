@@ -83,7 +83,7 @@ typedef struct NVJPEG2KStreamSignature {
     uint8_t  valid;
 } NVJPEG2KStreamSignature;
 
-#define NVJPEG2K_ALLOC_CACHE_SLOTS 16
+#define NVJPEG2K_ALLOC_CACHE_SLOTS 64
 
 typedef struct NVJPEG2KCachedBlock {
     void  *ptr;
@@ -1151,6 +1151,21 @@ static void nvapi_restore_pstate(AVCodecContext *avctx, NVJPEG2KContext *ctx)
     nvapi_close(&n);
 }
 
+static void free_sysmem_packed(NVJPEG2KContext *ctx)
+{
+    if (ctx->sysmem_packed_dev && ctx->fn.MemFree) {
+        ctx->fn.MemFree(ctx->sysmem_packed_dev);
+        ctx->sysmem_packed_dev = 0;
+        ctx->sysmem_packed_pitch = 0;
+        ctx->sysmem_packed_size = 0;
+    }
+    if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost) {
+        ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
+        ctx->sysmem_packed_host = NULL;
+        ctx->sysmem_packed_host_size = 0;
+    }
+}
+
 static void free_device_mem(NVJPEG2KContext *ctx)
 {
     for (int i = 0; i < MAX_COMPONENTS; i++) {
@@ -1167,17 +1182,7 @@ static void free_device_mem(NVJPEG2KContext *ctx)
             ctx->host_buf_size[i] = 0;
         }
     }
-    if (ctx->sysmem_packed_dev && ctx->fn.MemFree) {
-        ctx->fn.MemFree(ctx->sysmem_packed_dev);
-        ctx->sysmem_packed_dev = 0;
-        ctx->sysmem_packed_pitch = 0;
-        ctx->sysmem_packed_size = 0;
-    }
-    if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost) {
-        ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
-        ctx->sysmem_packed_host = NULL;
-        ctx->sysmem_packed_host_size = 0;
-    }
+    free_sysmem_packed(ctx);
 }
 
 static uint16_t rb16(const uint8_t *p)
@@ -2083,7 +2088,7 @@ static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
     CUdeviceptr dptr = 0;
     (void)stream;
     for (int i = 0; i < ctx->dev_cache_count; i++) {
-        if (ctx->dev_cache[i].size >= size && ctx->dev_cache[i].size <= size * 2) {
+        if (ctx->dev_cache[i].size >= size && ctx->dev_cache[i].size / 2 <= size) {
             *ptr = ctx->dev_cache[i].ptr;
             ctx->dev_cache[i] = ctx->dev_cache[--ctx->dev_cache_count];
             return 0;
@@ -2115,7 +2120,7 @@ static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)
     NVJPEG2KContext *ctx = opaque;
     (void)stream;
     for (int i = 0; i < ctx->pinned_cache_count; i++) {
-        if (ctx->pinned_cache[i].size >= size && ctx->pinned_cache[i].size <= size * 2) {
+        if (ctx->pinned_cache[i].size >= size && ctx->pinned_cache[i].size / 2 <= size) {
             *ptr = ctx->pinned_cache[i].ptr;
             ctx->pinned_cache[i] = ctx->pinned_cache[--ctx->pinned_cache_count];
             return 0;
@@ -2586,6 +2591,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     bpp = prec <= 8 ? 1 : 2;
     if (use_hw && (pix_fmt == AV_PIX_FMT_XYZ12LE ||
                    pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
+        free_sysmem_packed(ctx);
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
         if (ret < 0)
             goto done;
@@ -2623,12 +2629,22 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             ctx->sysmem_packed_pitch = packed_pitch;
             sysmem_gpu_xyz12 = 1;
         } else {
+            free_sysmem_packed(ctx);
             ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
             if (ret < 0)
                 goto done;
         }
     } else {
+        free_sysmem_packed(ctx);
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
+        if (ret < 0)
+            goto done;
+    }
+
+    if (!use_hw) {
+        avctx->pix_fmt = pix_fmt;
+        avctx->bits_per_raw_sample = prec;
+        ret = ff_get_buffer(avctx, frame, 0);
         if (ret < 0)
             goto done;
     }
@@ -2756,13 +2772,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     }
     decode_pending = 0;
 
-    if (!use_hw)
-        avctx->pix_fmt = pix_fmt;
-    avctx->bits_per_raw_sample = prec;
     if (!use_hw) {
-        ret = ff_get_buffer(avctx, frame, 0);
-        if (ret < 0)
-            goto done;
         if (sysmem_gpu_xyz12) {
             av_image_copy_plane(frame->data[0], frame->linesize[0],
                                 (const uint8_t *)ctx->sysmem_packed_host,
@@ -2839,6 +2849,8 @@ done:
         ctx->has_unsupported_sig = 1;
         ctx->force_sw = 1;
     }
+    if (ret < 0 && !fallback)
+        av_frame_unref(frame);
     cuda_leave(ctx, saved, switched);
     if (fallback)
         ret = sw_fallback(avctx, ctx, frame, got_frame, avpkt);
@@ -3034,6 +3046,7 @@ static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
     dst_ctx->unsupported_sig     = src_ctx->unsupported_sig;
     dst_ctx->has_unsupported_sig = src_ctx->has_unsupported_sig;
     dst_ctx->force_sw            = src_ctx->force_sw;
+    dst_ctx->cuda_unusable       = src_ctx->cuda_unusable;
     return 0;
 }
 
