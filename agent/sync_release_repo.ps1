@@ -68,13 +68,16 @@ $filesToSync = @(
     'agent/sync_release_repo.ps1',
     'agent/create_github_release.ps1',
     'agent/build_and_test.ps1',
+    'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',
     'agent/git_status_all.ps1',
     'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
     'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
-    'scripts/jpeg2000_autotune.lua'
+    'scripts/jpeg2000_autotune.lua',
+    'tests/test_process.ps1',
+    'tests/test_t58_performance_ab.ps1'
 )
 
 foreach ($relativePath in $filesToSync) {
@@ -157,6 +160,7 @@ $stagePaths = @(
     'agent/sync_release_repo.ps1',
     'agent/create_github_release.ps1',
     'agent/build_and_test.ps1',
+    'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',
     'agent/git_status_all.ps1',
     'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
@@ -167,7 +171,9 @@ $stagePaths = @(
     'src/nvjpeg2k_loader.h',
     'src/nvjpeg2k_pack.h',
     'scripts/jpeg2000_autotune.lua',
-    'patches/ffmpeg-9.0.2-nvjpeg2k.patch'
+    'patches/ffmpeg-9.0.2-nvjpeg2k.patch',
+    'tests/test_process.ps1',
+    'tests/test_t58_performance_ab.ps1'
 )
 if ($Version) {
     $stagePaths += "docs/releases/release_notes_$Version.md"

@@ -3,6 +3,9 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
     [string]$OutputDir = '',
+    [switch]$IncludePerformanceComparison,
+    [string]$PerformanceBaselineVersion = '2.8.0',
+    [string]$PerformanceInputPath = '',
     [switch]$SkipTests,
     [switch]$SkipSamples
 )
@@ -33,9 +36,24 @@ Write-Host ("=== Preparing release {0} ===" -f $Version) -ForegroundColor Cyan
 Invoke-ProjectScript $preflight @('-Version', $Version, '-Release')
 
 if (-not $SkipTests) {
-    Invoke-ProjectScript $testRunner @()
+    $testArguments = @()
+    if ($IncludePerformanceComparison) {
+        $testArguments += @(
+            '-IncludePerformanceComparison',
+            '-PerformanceBaselineVersion', $PerformanceBaselineVersion,
+            '-PerformanceCandidateVersion', $Version
+        )
+        if ($PerformanceInputPath) {
+            $testArguments += @('-PerformanceInputPath', $PerformanceInputPath)
+        }
+        Write-Host 'The explicitly requested T58 version-performance comparison is enabled.' -ForegroundColor Yellow
+    }
+    Invoke-ProjectScript $testRunner $testArguments
 } else {
     Write-Warning 'Full regression tests were explicitly skipped.'
+    if ($IncludePerformanceComparison) {
+        Write-Warning 'The explicitly requested version-performance comparison was not run because -SkipTests was supplied.'
+    }
 }
 
 if (-not $SkipSamples) {

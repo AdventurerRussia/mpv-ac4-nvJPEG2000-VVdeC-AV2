@@ -26,6 +26,7 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
+#include "libavutil/thread.h"
 #include "libavutil/hwcontext.h"
 #if CONFIG_CUDA
 #include "libavutil/hwcontext_cuda.h"
@@ -38,6 +39,7 @@
 #include "nvjpeg2k_pack.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 
 #ifdef _WIN32
 
@@ -83,6 +85,17 @@ typedef struct NVJPEG2KStreamSignature {
     uint8_t  valid;
 } NVJPEG2KStreamSignature;
 
+typedef struct NVJPEG2KThreadState {
+    /* State that affects future frames must survive per-worker context copies. */
+    AVMutex mutex;
+    NVJPEG2KStreamSignature unsupported_sig;
+    int has_unsupported_sig;
+    int force_sw;
+    atomic_uint decode_gate;
+} NVJPEG2KThreadState;
+
+#define NVJPEG2K_DECODE_GATE_CLOSED (1u << 31)
+
 #define NVJPEG2K_ALLOC_CACHE_SLOTS 64
 
 typedef struct NVJPEG2KCachedBlock {
@@ -105,6 +118,7 @@ typedef struct NVJPEG2KContext {
     int                   hw_mode;
     int                   hw_pool_size;
     AVBufferRef           *hw_frames_ref;
+    AVBufferRef           *thread_state_ref;
     enum AVPixelFormat     hw_sw_format;
     enum AVPixelFormat     neg_sw_pix_fmt;
     enum AVPixelFormat     neg_selected;
@@ -148,11 +162,14 @@ typedef struct NVJPEG2KContext {
     NVJPEG2KCachedBlock   pinned_cache[NVJPEG2K_ALLOC_CACHE_SLOTS];
     int                   pinned_cache_count;
 
-    NVJPEG2KStreamSignature unsupported_sig;
-    int                   has_unsupported_sig;
     AVCodecContext       *sw;
-    int                   force_sw;
-    int                   cuda_unusable;
+    int                   setup_finished;
+    int                   late_fallback_frame;
+    enum AVPixelFormat    late_pix_fmt;
+    int                   late_width;
+    int                   late_height;
+    int                   late_profile;
+    int                   late_bits_per_raw_sample;
 
     /* NVAPI DRS Power Management Mode state */
     int                   nvapi_pstate_mode;    /* 0=Auto, 1=MaxPerf, -1=disabled */
@@ -563,6 +580,142 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
            a->bad_jp2 == b->bad_jp2 &&
            a->has_nlt3 == b->has_nlt3 &&
            a->nlt_type_mask == b->nlt_type_mask;
+}
+
+static void nvjpeg2k_thread_state_free(void *opaque, uint8_t *data)
+{
+    NVJPEG2KThreadState *state = (NVJPEG2KThreadState *)data;
+    (void)opaque;
+    ff_mutex_destroy(&state->mutex);
+    av_free(state);
+}
+
+static int nvjpeg2k_thread_state_init(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = av_mallocz(sizeof(*state));
+
+    if (!state)
+        return AVERROR(ENOMEM);
+    if (ff_mutex_init(&state->mutex, NULL)) {
+        av_free(state);
+        return AVERROR_EXTERNAL;
+    }
+    atomic_init(&state->decode_gate, 0);
+    ctx->thread_state_ref = av_buffer_create((uint8_t *)state, sizeof(*state),
+                                             nvjpeg2k_thread_state_free, NULL, 0);
+    if (!ctx->thread_state_ref) {
+        ff_mutex_destroy(&state->mutex);
+        av_free(state);
+        return AVERROR(ENOMEM);
+    }
+    return 0;
+}
+
+static NVJPEG2KThreadState *nvjpeg2k_thread_state(NVJPEG2KContext *ctx)
+{
+    return ctx->thread_state_ref ?
+           (NVJPEG2KThreadState *)ctx->thread_state_ref->data : NULL;
+}
+
+static int nvjpeg2k_thread_state_should_fallback(NVJPEG2KContext *ctx,
+                                                 const NVJPEG2KStreamSignature *sig)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    int fallback = 0;
+
+    if (!state)
+        return 1;
+    ff_mutex_lock(&state->mutex);
+    if (atomic_load_explicit(&state->decode_gate, memory_order_acquire) &
+        NVJPEG2K_DECODE_GATE_CLOSED) {
+        fallback = 1;
+    } else if (state->has_unsupported_sig && sig->valid) {
+        if (sig_matches(&state->unsupported_sig, sig)) {
+            fallback = 1;
+        } else {
+            state->has_unsupported_sig = 0;
+            state->force_sw = 0;
+        }
+    } else if (state->force_sw && !sig->valid) {
+        fallback = 1;
+    }
+    ff_mutex_unlock(&state->mutex);
+    return fallback;
+}
+
+/* Keep Decode submission and cuda_unusable publication ordered. Once a sync
+ * failure is visible, no frame-thread worker may start another GPU decode. */
+static int nvjpeg2k_thread_state_begin_decode(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    unsigned gate;
+
+    if (!state)
+        return 0;
+    gate = atomic_load_explicit(&state->decode_gate, memory_order_acquire);
+    for (;;) {
+        if (gate & NVJPEG2K_DECODE_GATE_CLOSED)
+            return 0;
+        if (gate == NVJPEG2K_DECODE_GATE_CLOSED - 1)
+            return 0;
+        if (atomic_compare_exchange_weak_explicit(&state->decode_gate, &gate, gate + 1,
+                                                  memory_order_acq_rel,
+                                                  memory_order_acquire))
+            return 1;
+    }
+}
+
+static void nvjpeg2k_thread_state_end_decode(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    if (state)
+        atomic_fetch_sub_explicit(&state->decode_gate, 1, memory_order_release);
+}
+
+static void nvjpeg2k_thread_state_mark_cuda_unusable(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    if (!state)
+        return;
+    atomic_fetch_or_explicit(&state->decode_gate, NVJPEG2K_DECODE_GATE_CLOSED,
+                             memory_order_acq_rel);
+}
+
+static int nvjpeg2k_thread_state_cuda_unusable(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    int unusable;
+    if (!state)
+        return 1;
+    unusable = !!(atomic_load_explicit(&state->decode_gate, memory_order_acquire) &
+                  NVJPEG2K_DECODE_GATE_CLOSED);
+    return unusable;
+}
+
+static int nvjpeg2k_thread_state_disables_gpu(NVJPEG2KContext *ctx)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    int disabled;
+    if (!state)
+        return 1;
+    ff_mutex_lock(&state->mutex);
+    disabled = !!(atomic_load_explicit(&state->decode_gate, memory_order_acquire) &
+                  NVJPEG2K_DECODE_GATE_CLOSED) || state->force_sw;
+    ff_mutex_unlock(&state->mutex);
+    return disabled;
+}
+
+static void nvjpeg2k_thread_state_mark_unsupported(
+    NVJPEG2KContext *ctx, const NVJPEG2KStreamSignature *sig)
+{
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    if (!state)
+        return;
+    ff_mutex_lock(&state->mutex);
+    state->unsupported_sig = *sig;
+    state->has_unsupported_sig = 1;
+    state->force_sw = 1;
+    ff_mutex_unlock(&state->mutex);
 }
 
 static inline int status_is_unsupported(nvjpeg2kStatus_t st)
@@ -1927,7 +2080,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     int ret;
 
     *got_frame = 0;
-    av_buffer_unref(&avctx->hw_frames_ctx);
+    if (!ctx->setup_finished)
+        av_buffer_unref(&avctx->hw_frames_ctx);
 
     if (!ctx->sw) {
         codec = avcodec_find_decoder_by_name("jpeg2000");
@@ -1985,15 +2139,24 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     if (frame->format == AV_PIX_FMT_XYZ12LE)
         set_dcp_color_metadata(frame);
 
-    avctx->pix_fmt = frame->format;
-    avctx->width = frame->width;
-    avctx->height = frame->height;
-    avctx->profile = ctx->sw->profile;
-    avctx->bits_per_raw_sample = ctx->sw->bits_per_raw_sample;
-
     ret = ff_attach_decode_data(avctx, frame);
     if (ret < 0)
         return ret;
+
+    if (ctx->setup_finished) {
+        ctx->late_fallback_frame = 1;
+        ctx->late_pix_fmt = frame->format;
+        ctx->late_width = frame->width;
+        ctx->late_height = frame->height;
+        ctx->late_profile = ctx->sw->profile;
+        ctx->late_bits_per_raw_sample = ctx->sw->bits_per_raw_sample;
+    } else {
+        avctx->pix_fmt = frame->format;
+        avctx->width = frame->width;
+        avctx->height = frame->height;
+        avctx->profile = ctx->sw->profile;
+        avctx->bits_per_raw_sample = ctx->sw->bits_per_raw_sample;
+    }
 
     *got_frame = 1;
     return avpkt->size;
@@ -2149,11 +2312,16 @@ static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)
 static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
 {
     NVJPEG2KContext *ctx = avctx->priv_data;
+    int ret;
     nvjpeg2kStatus_t st;
     CUresult cr;
     CUcontext saved = NULL;
     int major = -1, minor = -1, patch = -1;
     int switched = -1;
+
+    ret = nvjpeg2k_thread_state_init(ctx);
+    if (ret < 0)
+        return ret;
 
     ctx->nvjpeg2k_dll = load_nvjpeg_dll();
     if (!ctx->nvjpeg2k_dll) {
@@ -2344,7 +2512,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     size_t pitch_arr[MAX_COMPONENTS] = { 0 };
     int plane_map[MAX_COMPONENTS] = { 0, 1, 2, 3 };
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
-    int use_hw = 0, decode_pending = 0;
+    int use_hw = 0, decode_pending = 0, decode_interval_open = 0;
     CUcontext saved = NULL;
     int rsiz = -1, mct = -1, bad_off = 0, bad_jp2 = 0, has_nlt3 = 0, bpp, prec;
     AVRational jp2_sar = { 0, 1 };
@@ -2354,6 +2522,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     CUresult cr;
     NVJPEG2KStreamSignature sig;
 
+    ctx->setup_finished = 0;
+    ctx->late_fallback_frame = 0;
     *got_frame = 0;
     if (!avpkt->size)
         return 0;
@@ -2369,18 +2539,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
 
     /* A failed stream synchronization does not establish that the nvJPEG2K
      * state is safe to reuse. Keep decoding subsequent packets in software. */
-    if (ctx->cuda_unusable)
+    if (nvjpeg2k_thread_state_should_fallback(ctx, &sig))
         return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
-
-    if (ctx->has_unsupported_sig && sig.valid) {
-        if (sig_matches(&ctx->unsupported_sig, &sig))
-            return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
-        /* Signature changed: reset sticky state and try GPU decode on the new stream */
-        ctx->has_unsupported_sig = 0;
-        ctx->force_sw = 0;
-    } else if (ctx->force_sw && !sig.valid) {
-        return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
-    }
 
     if ((switched = cuda_enter(avctx, ctx, &saved)) < 0)
         return switched;
@@ -2568,7 +2728,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 use_hw = 1;
                 avctx->pix_fmt = AV_PIX_FMT_CUDA;
                 avctx->bits_per_raw_sample = prec;
-                ff_thread_finish_setup(avctx);
                 ret = av_hwframe_get_buffer(ctx->hw_frames_ref, frame, 0);
                 if (ret < 0) {
                     av_log(avctx, AV_LOG_WARNING,
@@ -2667,9 +2826,20 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     decoded_img.pixel_type = bpp == 1 ? NVJPEG2K_UINT8 : NVJPEG2K_UINT16;
     decoded_img.num_components = ncomp;
 
+    if (!nvjpeg2k_thread_state_begin_decode(ctx)) {
+        fallback = 1;
+        goto done;
+    }
+    if (avctx->active_thread_type & FF_THREAD_FRAME) {
+        ff_thread_finish_setup(avctx);
+        ctx->setup_finished = 1;
+    }
     decode_pending = 1;
+    decode_interval_open = 1;
+    av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode enter\n");
     st = ctx->fn.Decode(ctx->handle, ctx->decode_state, ctx->jpeg_stream,
                         &decoded_img, ctx->cuda_stream);
+    nvjpeg2k_thread_state_end_decode(ctx);
     if (st != NVJPEG2K_STATUS_SUCCESS) {
         av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: Decode failed (%d)\n", (int)st);
         if (status_is_unsupported(st)) {
@@ -2757,7 +2927,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
         if (cr != CUDA_SUCCESS) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuStreamSynchronize failed (%d)\n", (int)cr);
-            ctx->cuda_unusable = 1;
+            nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
             ret = AVERROR_EXTERNAL;
             goto done;
         }
@@ -2765,12 +2935,14 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         cr = ctx->fn.CtxSynchronize();
         if (cr != CUDA_SUCCESS) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuCtxSynchronize failed (%d)\n", (int)cr);
-            ctx->cuda_unusable = 1;
+            nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
             ret = AVERROR_EXTERNAL;
             goto done;
         }
     }
     decode_pending = 0;
+    av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+    decode_interval_open = 0;
 
     if (!use_hw) {
         if (sysmem_gpu_xyz12) {
@@ -2826,12 +2998,16 @@ done:
             av_log(avctx, AV_LOG_ERROR,
                    "nvjpeg2k: CUDA work synchronization failed during error cleanup (%d)\n",
                    (int)cr);
-            ctx->cuda_unusable = 1;
+            nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
             ret = AVERROR_EXTERNAL;
             fallback = 0;
             sticky = 0;
         }
         decode_pending = 0;
+        if (decode_interval_open) {
+            av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+            decode_interval_open = 0;
+        }
     }
     if (fallback && sticky && sig.valid) {
         free_device_mem(ctx);
@@ -2845,9 +3021,7 @@ done:
                 ctx->fn.MemFreeHost(ctx->pinned_cache[i].ptr);
         }
         ctx->pinned_cache_count = 0;
-        ctx->unsupported_sig = sig;
-        ctx->has_unsupported_sig = 1;
-        ctx->force_sw = 1;
+        nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
     }
     if (ret < 0 && !fallback)
         av_frame_unref(frame);
@@ -2919,7 +3093,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
 
     cleanup_cuda = in_context;
     if (cleanup_cuda) {
-        if (ctx->cuda_unusable) {
+        if (nvjpeg2k_thread_state_cuda_unusable(ctx)) {
             if (ctx->cuda_stream && ctx->fn.StreamSynchronize)
                 cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
             else if (ctx->fn.CtxSynchronize)
@@ -3020,6 +3194,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
 
     /* Optionally restore GPU Power Management Mode (nvapi_restore=1) */
     nvapi_restore_pstate(avctx, ctx);
+    av_buffer_unref(&ctx->thread_state_ref);
 
     return 0;
 }
@@ -3034,6 +3209,9 @@ static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
     if (dst == src)
         return 0;
 
+    ret = av_buffer_replace(&dst_ctx->thread_state_ref, src_ctx->thread_state_ref);
+    if (ret < 0)
+        return ret;
     ret = av_buffer_replace(&dst_ctx->hw_frames_ref, src_ctx->hw_frames_ref);
     if (ret < 0)
         return ret;
@@ -3043,10 +3221,29 @@ static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
     dst_ctx->neg_selected   = src_ctx->neg_selected;
     dst_ctx->neg_width      = src_ctx->neg_width;
     dst_ctx->neg_height     = src_ctx->neg_height;
-    dst_ctx->unsupported_sig     = src_ctx->unsupported_sig;
-    dst_ctx->has_unsupported_sig = src_ctx->has_unsupported_sig;
-    dst_ctx->force_sw            = src_ctx->force_sw;
-    dst_ctx->cuda_unusable       = src_ctx->cuda_unusable;
+    if (nvjpeg2k_thread_state_disables_gpu(dst_ctx)) {
+        av_buffer_unref(&dst->hw_frames_ctx);
+        av_buffer_unref(&dst_ctx->hw_frames_ref);
+        dst_ctx->neg_valid = 0;
+    }
+    return 0;
+}
+
+static int nvjpeg2k_update_thread_context_for_user(AVCodecContext *dst,
+                                                   const AVCodecContext *src)
+{
+    const NVJPEG2KContext *src_ctx = src->priv_data;
+
+    if (!src_ctx->late_fallback_frame)
+        return 0;
+
+    dst->pix_fmt = src_ctx->late_pix_fmt;
+    dst->sw_pix_fmt = src_ctx->late_pix_fmt;
+    dst->width = src_ctx->late_width;
+    dst->height = src_ctx->late_height;
+    dst->profile = src_ctx->late_profile;
+    dst->bits_per_raw_sample = src_ctx->late_bits_per_raw_sample;
+    av_buffer_unref(&dst->hw_frames_ctx);
     return 0;
 }
 
@@ -3147,7 +3344,7 @@ const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     .p.id           = AV_CODEC_ID_JPEG2000,
     /* Each frame-thread instance owns its nvJPEG2000 state, parsed stream,
      * CUDA stream, and hardware-frame references. Decode synchronizes before
-     * returning, so a thread's state is safe to reuse for its next frame. */
+     * returning; fallback state shared by all workers is refcounted and locked. */
     .p.capabilities = AV_CODEC_CAP_FRAME_THREADS,
     .p.priv_class   = &nvjpeg2k_class,
     .p.wrapper_name = "nvjpeg2k",
@@ -3161,6 +3358,7 @@ const FFCodec ff_jpeg2000_nvjpeg_decoder = {
     .flush          = nvjpeg2k_decode_flush,
 #ifdef _WIN32
     UPDATE_THREAD_CONTEXT(nvjpeg2k_update_thread_context),
+    UPDATE_THREAD_CONTEXT_FOR_USER(nvjpeg2k_update_thread_context_for_user),
 #endif
     FF_CODEC_DECODE_CB(nvjpeg2k_decode_frame),
     .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | FF_CODEC_CAP_INIT_CLEANUP |
