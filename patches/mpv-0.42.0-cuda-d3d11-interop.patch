@@ -1,3 +1,15 @@
+diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
+index d3e565e..8c85b39 100644
+--- a/demux/demux_mkv.c
++++ b/demux/demux_mkv.c
+@@ -1625,6 +1625,7 @@ static const char *const mkv_video_tags[][2] = {
+     {"V_MPEGI/ISO/VVC",     "vvc"},
+     {"V_SNOW",              "snow"},
+     {"V_AV1",               "av1"},
++    {"V_AV2",               "av2"},
+     {"V_PNG",               "png"},
+     {"V_AVS2",              "avs2"},
+     {"V_AVS3",              "avs3"},
 diff --git a/meson.build b/meson.build
 index 9037399..a6046ba 100644
 --- a/meson.build
@@ -34,11 +46,20 @@ index 9037399..a6046ba 100644
  android_media_ndk = get_option('android-media-ndk').require(
      features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
 diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
-index 3995f46..3d5d220 100644
+index 3995f46..ee370a0 100644
 --- a/video/out/hwdec/hwdec_cuda.c
 +++ b/video/out/hwdec/hwdec_cuda.c
-@@ -33,8 +33,8 @@
+@@ -28,13 +28,17 @@
+ #include "config.h"
+ #include "hwdec_cuda.h"
  
++#include <stdint.h>
++
+ #include <libavutil/hwcontext.h>
+ #include <libavutil/hwcontext_cuda.h>
+ 
++#include "video/fmt-conversion.h"
++
  int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func)
  {
 -    const char *err_name;
@@ -48,7 +69,7 @@ index 3995f46..3d5d220 100644
  
      struct cuda_hw_priv *p = hw->priv;
      int level = hw->probing ? MSGL_V : MSGL_ERR;
-@@ -63,6 +63,9 @@ static const struct cuda_interop_fn *interop_fns[] = {
+@@ -63,6 +67,9 @@ static const struct cuda_interop_fn *interop_fns[] = {
  #endif
  #if HAVE_VULKAN
      &cuda_vk_fn,
@@ -58,7 +79,7 @@ index 3995f46..3d5d220 100644
  #endif
      NULL
  };
-@@ -107,13 +110,13 @@ static int cuda_init(struct ra_hwdec *hw)
+@@ -107,13 +114,13 @@ static int cuda_init(struct ra_hwdec *hw)
  
      if (!p->ext_init || !p->ext_uninit) {
          MP_MSG(hw, level,
@@ -74,7 +95,7 @@ index 3995f46..3d5d220 100644
  
      AVHWDeviceContext *device_ctx = (void *)hw_device_ctx->data;
  
-@@ -123,7 +126,7 @@ static int cuda_init(struct ra_hwdec *hw)
+@@ -123,7 +130,7 @@ static int cuda_init(struct ra_hwdec *hw)
      ret = av_hwdevice_ctx_init(hw_device_ctx);
      if (ret < 0) {
          MP_MSG(hw, level, "av_hwdevice_ctx_init failed\n");
@@ -83,7 +104,7 @@ index 3995f46..3d5d220 100644
      }
  
      ret = CHECK_CU(cu->cuCtxPopCurrent(&dummy));
-@@ -138,9 +141,10 @@ static int cuda_init(struct ra_hwdec *hw)
+@@ -138,9 +145,10 @@ static int cuda_init(struct ra_hwdec *hw)
      hwdec_devices_add(hw->devs, &p->hwctx);
      return 0;
  
@@ -95,7 +116,118 @@ index 3995f46..3d5d220 100644
  
      return -1;
  }
-@@ -214,13 +218,13 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
+@@ -165,6 +173,65 @@ static void cuda_uninit(struct ra_hwdec *hw)
+ #undef CHECK_CU
+ #define CHECK_CU(x) check_cu((mapper)->owner, (x), #x)
+ 
++static const char xyz12_to_rgba64_ptx[] =
++    ".version 6.0\n.target sm_52\n.address_size 64\n"
++    ".visible .entry xyz12_to_rgba64(.param .u64 src, .param .u64 src_pitch, "
++    ".param .u64 dst, .param .u64 dst_pitch, .param .u32 width, "
++    ".param .u32 height) {\n"
++    ".reg .pred %p<3>; .reg .b32 %r<17>; .reg .b64 %rd<16>;\n"
++    "ld.param.u64 %rd0,[src]; ld.param.u64 %rd1,[src_pitch];\n"
++    "ld.param.u64 %rd2,[dst]; ld.param.u64 %rd3,[dst_pitch];\n"
++    "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
++    "mov.u32 %r2,%ctaid.x; mov.u32 %r3,%ntid.x; mov.u32 %r4,%tid.x;\n"
++    "mad.lo.u32 %r5,%r2,%r3,%r4; mov.u32 %r6,%ctaid.y;\n"
++    "mov.u32 %r7,%ntid.y; mov.u32 %r8,%tid.y; mad.lo.u32 %r9,%r6,%r7,%r8;\n"
++    "setp.ge.u32 %p0,%r5,%r0; setp.ge.u32 %p1,%r9,%r1; or.pred %p0,%p0,%p1;\n"
++    "@%p0 bra DONE; mul.wide.u32 %rd4,%r5,6; cvt.u64.u32 %rd5,%r9;\n"
++    "mul.lo.u64 %rd6,%rd5,%rd1; add.u64 %rd7,%rd0,%rd6; add.u64 %rd7,%rd7,%rd4;\n"
++    "ld.global.u16 %r10,[%rd7]; ld.global.u16 %r11,[%rd7+2];\n"
++    "ld.global.u16 %r12,[%rd7+4];\n"
++    // XYZ12 keeps its 12 meaningful bits in the upper bits of each word.
++    // Replicate the high four bits into the low nibble for full-range UNORM16.
++    "shr.u32 %r13,%r10,12; or.b32 %r10,%r10,%r13;\n"
++    "shr.u32 %r14,%r11,12; or.b32 %r11,%r11,%r14;\n"
++    "shr.u32 %r15,%r12,12; or.b32 %r12,%r12,%r15;\n"
++    "mul.wide.u32 %rd8,%r5,8; mul.lo.u64 %rd9,%rd5,%rd3;\n"
++    "add.u64 %rd10,%rd2,%rd9; add.u64 %rd10,%rd10,%rd8;\n"
++    "mov.u32 %r16,65535; st.global.u16 [%rd10],%r10;\n"
++    "st.global.u16 [%rd10+2],%r11; st.global.u16 [%rd10+4],%r12;\n"
++    "st.global.u16 [%rd10+6],%r16;\n"
++    "DONE: ret; }\n";
++
++static int prepare_xyz12_to_rgba64(struct ra_hwdec_mapper *mapper)
++{
++    struct cuda_mapper_priv *p = mapper->priv;
++    struct cuda_hw_priv *p_owner = mapper->owner->priv;
++    CudaFunctions *cu = p_owner->cu;
++    size_t pitch = (size_t)mapper->dst_params.w * 8;
++    size_t size = pitch * (size_t)mapper->dst_params.h;
++
++    if (!cu->cuModuleLoadData || !cu->cuModuleGetFunction ||
++        !cu->cuMemAlloc || !cu->cuModuleUnload || !cu->cuMemFree)
++    {
++        MP_ERR(mapper, "CUDA XYZ12 presentation needs CUDA module and memory APIs.\n");
++        return -1;
++    }
++
++    if (CHECK_CU(cu->cuModuleLoadData(&p->xyz12_module,
++                                     xyz12_to_rgba64_ptx)) < 0)
++        return -1;
++    if (CHECK_CU(cu->cuModuleGetFunction(&p->xyz12_kernel, p->xyz12_module,
++                                         "xyz12_to_rgba64")) < 0)
++        return -1;
++    if (CHECK_CU(cu->cuMemAlloc(&p->xyz12_buffer, size)) < 0)
++        return -1;
++
++    p->xyz12_buffer_size = size;
++    MP_VERBOSE(mapper, "CUDA XYZ12 -> %s GPU conversion enabled for rendering.\n",
++               mp_imgfmt_to_name(mapper->dst_params.imgfmt));
++    return 0;
++}
++
+ static int mapper_init(struct ra_hwdec_mapper *mapper)
+ {
+     struct cuda_hw_priv *p_owner = mapper->owner->priv;
+@@ -177,14 +244,28 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+ 
+     int imgfmt = mapper->src_params.hw_subfmt;
+     mapper->dst_params = mapper->src_params;
+-    mapper->dst_params.imgfmt = imgfmt;
++    p->xyz12_to_rgba64 = imgfmt == pixfmt2imgfmt(AV_PIX_FMT_XYZ12LE);
++    mapper->dst_params.imgfmt = p->xyz12_to_rgba64 ?
++                                pixfmt2imgfmt(AV_PIX_FMT_RGBA64LE) : imgfmt;
+     mapper->dst_params.hw_subfmt = 0;
+ 
++    if (!mapper->dst_params.imgfmt) {
++        MP_ERR(mapper, "No mpv image format is available for CUDA presentation.\n");
++        return -1;
++    }
++
+     mp_image_set_params(&p->layout, &mapper->dst_params);
+ 
+     struct ra_imgfmt_desc desc;
+-    if (!ra_get_imgfmt_desc(mapper->ra, imgfmt, &desc)) {
+-        MP_ERR(mapper, "Unsupported format: %s\n", mp_imgfmt_to_name(imgfmt));
++    if (!ra_get_imgfmt_desc(mapper->ra, mapper->dst_params.imgfmt, &desc)) {
++        MP_ERR(mapper, "Unsupported format: %s\n",
++               mp_imgfmt_to_name(mapper->dst_params.imgfmt));
++        return -1;
++    }
++    if (p->xyz12_to_rgba64 &&
++        (desc.num_planes != 1 || desc.planes[0]->pixel_size != 8))
++    {
++        MP_ERR(mapper, "RGBA64 GPU texture does not have the expected layout.\n");
+         return -1;
+     }
+ 
+@@ -192,6 +273,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+     if (ret < 0)
+         return ret;
+ 
++    if (p->xyz12_to_rgba64) {
++        ret = prepare_xyz12_to_rgba64(mapper);
++        if (ret < 0)
++            goto error;
++    }
++
+     for (int n = 0; n < desc.num_planes; n++) {
+         if (!p_owner->ext_init(mapper, desc.planes[n], n)) {
+             ret = -1;
+@@ -214,13 +301,26 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
  
@@ -108,12 +240,25 @@ index 3995f46..3d5d220 100644
          ra_tex_free(mapper->ra, &mapper->tex[n]);
      }
 -    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++    if (cuda_current) {
++        if (p->xyz12_buffer) {
++            CHECK_CU(cu->cuMemFree(p->xyz12_buffer));
++            p->xyz12_buffer = 0;
++        }
++        if (p->xyz12_module) {
++            CHECK_CU(cu->cuModuleUnload(p->xyz12_module));
++            p->xyz12_module = NULL;
++            p->xyz12_kernel = NULL;
++        }
++    } else if (p->xyz12_buffer || p->xyz12_module) {
++        MP_WARN(mapper, "Could not enter CUDA context to release XYZ12 conversion resources.\n");
++    }
 +    if (cuda_current)
 +        CHECK_CU(cu->cuCtxPopCurrent(&dummy));
  }
  
  static void mapper_unmap(struct ra_hwdec_mapper *mapper)
-@@ -233,16 +237,17 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+@@ -233,52 +333,99 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
@@ -125,36 +270,102 @@ index 3995f46..3d5d220 100644
      if (ret < 0)
          return ret;
  
-     for (int n = 0; n < p->layout.num_planes; n++) {
+-    for (int n = 0; n < p->layout.num_planes; n++) {
 -        if (p_owner->ext_wait) {
 -            if (!p_owner->ext_wait(mapper, n))
 -                goto error;
++    if (p->xyz12_to_rgba64) {
++        int n = 0;
 +        if (p_owner->ext_wait && !p_owner->ext_wait(mapper, n)) {
 +            ret = -1;
-+            break;
++        } else {
++            CUdeviceptr src = (CUdeviceptr)(uintptr_t)mapper->src->planes[0];
++            CUdeviceptr dst = p->xyz12_buffer;
++            uint64_t src_pitch = (uint64_t)mapper->src->stride[0];
++            uint64_t dst_pitch = (uint64_t)mapper->dst_params.w * 8;
++            uint32_t width = mapper->dst_params.w;
++            uint32_t height = mapper->dst_params.h;
++            void *params[] = { &src, &src_pitch, &dst, &dst_pitch,
++                               &width, &height };
++
++            if (!src || !dst || dst_pitch * height > p->xyz12_buffer_size) {
++                MP_ERR(mapper, "Invalid CUDA XYZ12 conversion buffers.\n");
++                ret = -1;
++            } else {
++                copy_attempted = true;
++                ret = CHECK_CU(cu->cuLaunchKernel(p->xyz12_kernel,
++                                                   (width + 31) / 32,
++                                                   (height + 7) / 8, 1,
++                                                   32, 8, 1, 0, 0, params, NULL));
++            }
++            if (ret >= 0) {
++                CUDA_MEMCPY2D cpy = {
++                    .srcMemoryType = CU_MEMORYTYPE_DEVICE,
++                    .srcDevice     = p->xyz12_buffer,
++                    .srcPitch      = (size_t)dst_pitch,
++                    .dstMemoryType = CU_MEMORYTYPE_ARRAY,
++                    .dstArray      = p->cu_array[0],
++                    .WidthInBytes  = (size_t)dst_pitch,
++                    .Height        = height,
++                };
++                ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
++            }
++            if (ret < 0) {
++                if (p_owner->ext_signal)
++                    p_owner->ext_signal(mapper, n);
++            } else if (p_owner->ext_signal && !p_owner->ext_signal(mapper, n)) {
++                ret = -1;
++            }
          }
++    } else {
++        for (int n = 0; n < p->layout.num_planes; n++) {
++            if (p_owner->ext_wait && !p_owner->ext_wait(mapper, n)) {
++                ret = -1;
++                break;
++            }
  
-         CUDA_MEMCPY2D cpy = {
-@@ -257,28 +262,29 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
-             .Height        = mp_image_plane_h(&p->layout, n),
-         };
- 
-+        copy_attempted = true;
-         ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
+-        CUDA_MEMCPY2D cpy = {
+-            .srcMemoryType = CU_MEMORYTYPE_DEVICE,
+-            .srcDevice     = (CUdeviceptr)mapper->src->planes[n],
+-            .srcPitch      = mapper->src->stride[n],
+-            .srcY          = 0,
+-            .dstMemoryType = CU_MEMORYTYPE_ARRAY,
+-            .dstArray      = p->cu_array[n],
+-            .WidthInBytes  = mp_image_plane_w(&p->layout, n) *
+-                             mapper->tex[n]->params.format->pixel_size,
+-            .Height        = mp_image_plane_h(&p->layout, n),
+-        };
+-
+-        ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
 -        if (ret < 0)
 -            goto error;
 -
 -        if (p_owner->ext_signal) {
 -            if (!p_owner->ext_signal(mapper, n))
 -                goto error;
-+        if (ret < 0) {
-+            if (p_owner->ext_signal)
-+                p_owner->ext_signal(mapper, n);
-+            break;
-+        }
-+        if (p_owner->ext_signal && !p_owner->ext_signal(mapper, n)) {
-+            ret = -1;
-+            break;
++            CUDA_MEMCPY2D cpy = {
++                .srcMemoryType = CU_MEMORYTYPE_DEVICE,
++                .srcDevice     = (CUdeviceptr)mapper->src->planes[n],
++                .srcPitch      = mapper->src->stride[n],
++                .srcY          = 0,
++                .dstMemoryType = CU_MEMORYTYPE_ARRAY,
++                .dstArray      = p->cu_array[n],
++                .WidthInBytes  = mp_image_plane_w(&p->layout, n) *
++                                 mapper->tex[n]->params.format->pixel_size,
++                .Height        = mp_image_plane_h(&p->layout, n),
++            };
++
++            copy_attempted = true;
++            ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
++            if (ret < 0) {
++                if (p_owner->ext_signal)
++                    p_owner->ext_signal(mapper, n);
++                break;
++            }
++            if (p_owner->ext_signal && !p_owner->ext_signal(mapper, n)) {
++                ret = -1;
++                break;
++            }
          }
      }
 -    if (p_owner->do_full_sync)
@@ -182,10 +393,19 @@ index 3995f46..3d5d220 100644
      return ret;
  }
 diff --git a/video/out/hwdec/hwdec_cuda.h b/video/out/hwdec/hwdec_cuda.h
-index d63f0ce..c9dcc6a 100644
+index d63f0ce..7c2587f 100644
 --- a/video/out/hwdec/hwdec_cuda.h
 +++ b/video/out/hwdec/hwdec_cuda.h
-@@ -41,7 +41,10 @@ struct cuda_hw_priv {
+@@ -19,6 +19,8 @@
+ 
+ #pragma once
+ 
++#include <stddef.h>
++
+ #include "video/out/gpu/hwdec.h"
+ 
+ #define FFNV_LOG_FUNC(logctx, ...) \
+@@ -41,7 +43,10 @@ struct cuda_hw_priv {
  
      bool (*ext_init)(struct ra_hwdec_mapper *mapper,
                       const struct ra_format *format, int n);
@@ -197,7 +417,22 @@ index d63f0ce..c9dcc6a 100644
  
      // These are only necessary if the gpu api requires synchronisation
      bool (*ext_wait)(const struct ra_hwdec_mapper *mapper, int n);
-@@ -66,4 +69,6 @@ extern struct cuda_interop_fn cuda_gl_fn;
+@@ -52,6 +57,14 @@ struct cuda_mapper_priv {
+     struct mp_image layout;
+     CUarray cu_array[4];
+ 
++    // XYZ12 is packed and cannot be sampled by the renderer directly.
++    // Keep the RGBA64 conversion staging image resident in CUDA memory.
++    CUdeviceptr xyz12_buffer;
++    size_t xyz12_buffer_size;
++    CUmodule xyz12_module;
++    CUfunction xyz12_kernel;
++    bool xyz12_to_rgba64;
++
+     CUcontext display_ctx;
+ 
+     void *ext[4];
+@@ -66,4 +79,6 @@ extern struct cuda_interop_fn cuda_gl_fn;
  
  extern struct cuda_interop_fn cuda_vk_fn;
  

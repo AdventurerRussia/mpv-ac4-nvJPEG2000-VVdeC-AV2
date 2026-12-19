@@ -128,10 +128,18 @@ if (-not $SkipPatchSync) {
 }
 
 Assert-NewFilePatchMatchesSource `
+    -PatchPath (Join-Path $projectRoot 'patches\mpv-0.42.0-nvapi-power-profile.patch') `
+    -RelativePath 'player/nvapi_pstate.c' `
+    -SourcePath (Join-Path $projectRoot 'src\mpv\player\nvapi_pstate.c')
+Assert-NewFilePatchMatchesSource `
+    -PatchPath (Join-Path $projectRoot 'patches\mpv-0.42.0-nvapi-power-profile.patch') `
+    -RelativePath 'player/nvapi_pstate.h' `
+    -SourcePath (Join-Path $projectRoot 'src\mpv\player\nvapi_pstate.h')
+Assert-NewFilePatchMatchesSource `
     -PatchPath (Join-Path $projectRoot 'patches\mpv-0.42.0-cuda-d3d11-interop.patch') `
     -RelativePath 'video/out/hwdec/hwdec_cuda_d3d11.c' `
     -SourcePath (Join-Path $projectRoot 'src\mpv\video\out\hwdec\hwdec_cuda_d3d11.c')
-Write-Host '  verified CUDA/D3D11 patch content against the current mpv source.' -ForegroundColor Green
+Write-Host '  verified all new mpv patch files against the current source.' -ForegroundColor Green
 
 $filesToSync = @(
     'GEMINI.md',
