@@ -257,7 +257,7 @@ When working on decoder tasks and audit items:
 - `tmp/`, `cache/`, `home/`, `downloads/` — Sandbox-local temp (`TEMP`/`TMP`), cache (`XDG_CACHE_HOME`), MSYS/git home (`HOME`), and downloaded source tarballs configured by `agent/env.ps1`. Keep `tmp/` directory present (empty when idle).
   - `docs/` — Release notes (`docs/releases/`), decoder audit reports (`docs/jpeg2000_decoder_audit_followup_2026-12-06.md`, `docs/jpeg2000_decoder_error_fix_plan_2026-12-07.md`), full test audit and extended results (`docs/jpeg2000_test_audit_2026-12-07.md`), optimization roadmap (`docs/jpeg2000_optimization_roadmap.md`), the NVIDIA documentation map (`docs/vendor/nvidia_nvjpeg2k_catalog.md`), and the generated vendor-documentation workspaces (`docs/vendor/nvidia_nvjpeg2k_v0.12/` for current behavior, `docs/vendor/nvidia_nvjpeg2k_hidden_v0.8.1/` and `docs/vendor/nvidia_nvjpeg2k_cuda1122_v0.2.0/` for historical API/ABI comparison).
 - `install/` — Built FFmpeg prefix binaries and libraries.
-- `mpv-build/`, `mpv-build-cuda/` — older mpv build trees.
+- `mpv-build/` — older mpv build tree retained for reference.
 - `mpv-build-cuda-short/` — current active full mpv build directory; the
   short path avoids `windres` failures caused by spaces in the source path.
 - `tests/results/nvjpeg2k_gpu_power/mpv-1.9.2-candidate/` — isolated runtime for NVAPI/player drop tests. Destructive or first-launch NVAPI profile tests must use an isolated copy in a random directory rather than `MPV PLAYER AC-4/`.
