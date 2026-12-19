@@ -247,8 +247,18 @@ $uploadHeaders = @{
 }
 Write-Host "Uploading $assetName..."
 $asset = Invoke-RestMethod -Uri $uploadUri -Method Post -Headers $uploadHeaders -InFile $ZipPath
+if ($asset.name -ne $assetName) {
+    throw "GitHub uploaded an unexpected asset name: '$($asset.name)'. Expected '$assetName'."
+}
+if ([long]$asset.size -ne [long]$zipFile.Length) {
+    throw "GitHub asset size mismatch: local=$($zipFile.Length), remote=$($asset.size)."
+}
+if ([string]$asset.digest -ne $assetDigest) {
+    throw "GitHub asset digest mismatch: local=$assetDigest, remote=$($asset.digest)."
+}
 
 Write-Host ''
 Write-Host 'GitHub release published successfully.' -ForegroundColor Green
 Write-Host ("Release: {0}" -f $release.html_url)
 Write-Host ("Asset:   {0}" -f $asset.browser_download_url)
+Write-Host ("SHA-256: {0}" -f $asset.digest)
