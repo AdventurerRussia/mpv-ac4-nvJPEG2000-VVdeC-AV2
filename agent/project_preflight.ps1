@@ -174,6 +174,7 @@ if ($Release) {
             '-Version' $Version `
             '-MpvPath' 'R:\mpv-build-cuda-short\mpv.exe' `
             '-FfmpegPath' 'R:\install\bin\ffmpeg.exe' `
+            '-FfprobePath' 'R:\install\bin\ffprobe.exe' `
             '-RuntimeDirectory' 'R:\install\bin' `
             '-NotesPath' $notesPath 2>&1)
         $artifactExit = $LASTEXITCODE

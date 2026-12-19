@@ -172,6 +172,7 @@ Assert-NewFilePatchMatchesSource `
 Write-Host '  verified all new mpv patch files against the current source.' -ForegroundColor Green
 
 $filesToSync = @(
+    '.gitattributes',
     'GEMINI.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
@@ -265,6 +266,7 @@ if (-not $Commit) {
 }
 
 $stagePaths = @(
+    '.gitattributes',
     'GEMINI.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',

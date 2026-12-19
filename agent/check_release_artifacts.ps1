@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$FfmpegPath,
     [Parameter(Mandatory = $true)]
+    [string]$FfprobePath,
+    [Parameter(Mandatory = $true)]
     [string]$RuntimeDirectory,
     [string]$NotesPath = ''
 )
@@ -24,7 +26,7 @@ if (-not $NotesPath) {
 if (-not $NotesPath -or -not (Test-Path -LiteralPath $NotesPath -PathType Leaf)) {
     throw "Release notes for $Version were not found."
 }
-foreach ($binaryPath in @($MpvPath, $FfmpegPath)) {
+foreach ($binaryPath in @($MpvPath, $FfmpegPath, $FfprobePath)) {
     if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
         throw "Release binary is missing: $binaryPath"
     }
@@ -61,6 +63,8 @@ try {
     $mpvExit = $LASTEXITCODE
     $ffmpegOutput = @(& $FfmpegPath '-hide_banner' '-version' 2>&1 | ForEach-Object { $_.ToString() })
     $ffmpegExit = $LASTEXITCODE
+    $ffprobeOutput = @(& $FfprobePath '-hide_banner' '-version' 2>&1 | ForEach-Object { $_.ToString() })
+    $ffprobeExit = $LASTEXITCODE
 } finally {
     $env:PATH = $oldPath
 }
@@ -71,6 +75,9 @@ if ($mpvExit -ne 0) {
 if ($ffmpegExit -ne 0) {
     throw "FFmpeg version check failed (exit $ffmpegExit): $($ffmpegOutput -join ' ')"
 }
+if ($ffprobeExit -ne 0) {
+    throw "FFprobe version check failed (exit $ffprobeExit): $($ffprobeOutput -join ' ')"
+}
 
 $mpvLine = $mpvOutput | Where-Object { $_ -match '^mpv\s+' } | Select-Object -First 1
 $mpvVersionMatch = [regex]::Match([string]$mpvLine, '^mpv\s+(\S+)')
@@ -80,12 +87,17 @@ $ffmpegLine = $ffmpegOutput | Where-Object { $_ -match '^ffmpeg version\s+' } | 
 $ffmpegVersionMatch = [regex]::Match([string]$ffmpegLine, '^ffmpeg version\s+(\S+)')
 $codecLine = $ffmpegOutput | Where-Object { $_ -match '^libavcodec\s+' } | Select-Object -First 1
 $codecVersionMatch = [regex]::Match([string]$codecLine, '^libavcodec\s+(\d+)')
+$ffprobeLine = $ffprobeOutput | Where-Object { $_ -match '^ffprobe version\s+' } | Select-Object -First 1
+$ffprobeVersionMatch = [regex]::Match([string]$ffprobeLine, '^ffprobe version\s+(\S+)')
 
 if (-not $mpvVersionMatch.Success -or $mpvVersionMatch.Groups[1].Value -ne $expectedMpv) {
     throw "mpv version mismatch: release notes expect '$expectedMpv'; binary reports '$mpvLine'."
 }
 if (-not $ffmpegVersionMatch.Success -or $ffmpegVersionMatch.Groups[1].Value -ne $expectedFfmpeg) {
     throw "FFmpeg version mismatch: release notes expect '$expectedFfmpeg'; binary reports '$ffmpegLine'."
+}
+if (-not $ffprobeVersionMatch.Success -or $ffprobeVersionMatch.Groups[1].Value -ne $expectedFfmpeg) {
+    throw "FFprobe version mismatch: release notes expect '$expectedFfmpeg'; binary reports '$ffprobeLine'."
 }
 if (-not $codecVersionMatch.Success -or $codecVersionMatch.Groups[1].Value -ne $expectedCodecMajor) {
     throw "libavcodec ABI mismatch: release notes expect major '$expectedCodecMajor'; FFmpeg reports '$codecLine'."
@@ -109,4 +121,4 @@ foreach ($dllName in $coreFfmpegDlls) {
     }
 }
 
-Write-Host "PASS: mpv $expectedMpv, FFmpeg $expectedFfmpeg, and all seven FFmpeg DLLs match the v$Version release notes." -ForegroundColor Green
+Write-Host "PASS: mpv $expectedMpv, FFmpeg/FFprobe $expectedFfmpeg, and all seven FFmpeg DLLs match the v$Version release notes." -ForegroundColor Green
