@@ -6,6 +6,7 @@ param(
     [switch]$IncludePerformanceComparison,
     [switch]$IncludeVramSoak,
     [string]$Only = '',
+    [ValidateRange(1, 1500000)] [int]$Fuzz = 200000,
     [string]$PerformanceInputPath = '',
     [string]$PerformanceBaselineVersion = '2.8.0',
     [string]$PerformanceCandidateVersion = '2.9.0',
@@ -102,6 +103,9 @@ $integrationMap = @{
     'T54' = 'test_t54_nvjpeg2k_frame_threads'
     'T57' = 'test_t57_frame_concurrency'
     'T58' = 'test_t58_performance_ab'
+    'T59' = 'test_t59_abi_vs_sdk'
+    'T60' = 'test_t60_parser_fuzz'
+    'T61' = 'test_t61_fault_injection'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -213,7 +217,11 @@ try {
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "Summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED out of $($testFiles.Count) tests." -ForegroundColor $(if ($totalFailed -eq 0) { "Green" } else { "Red" })
+if ($testFiles.Count -gt 0) {
+    Write-Host "Summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED out of $($testFiles.Count) C/API tests." -ForegroundColor $(if ($totalFailed -eq 0) { "Green" } else { "Red" })
+} else {
+    Write-Host 'C/API test phase: no C/API tests selected; continuing with the selected integration and extended tests.' -ForegroundColor DarkCyan
+}
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # Execute each integration script in the current mounted environment and record
@@ -221,6 +229,8 @@ Write-Host "==========================================================" -Foregro
 $integrationTests = @(
     'test_t14_zero_copy', 'test_t15_differential',
     'test_t47_gbrp_zero_copy',
+    'test_t59_abi_vs_sdk',
+    'test_t60_parser_fuzz',
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
@@ -235,6 +245,7 @@ if ($targeted) {
     if ($requestedIds -contains 'T54') { $integrationTests += $integrationMap['T54'] }
     if ($requestedIds -contains 'T57') { $integrationTests += $integrationMap['T57'] }
     if ($requestedIds -contains 'T58') { $integrationTests += $integrationMap['T58'] }
+    if ($requestedIds -contains 'T61') { $integrationTests += $integrationMap['T61'] }
 } else {
     if ($IncludeLifecycle) { $integrationTests += 'test_t32_cuda_d3d11_lifecycle' }
     if ($IncludeVramSoak) { $integrationTests += 'test_t46_vram_soak' }
@@ -258,6 +269,9 @@ foreach ($testName in $integrationTests) {
                 $performanceArguments.InputPath = $PerformanceInputPath
             }
             $output = @(& $testPath @performanceArguments)
+        } elseif ($testName -eq 'test_t60_parser_fuzz') {
+            $fuzzArguments = @{ Fuzz = $Fuzz }
+            $output = @(& $testPath @fuzzArguments)
         } else {
             $output = @(& $testPath)
         }
@@ -297,6 +311,9 @@ if (-not $targeted -or $requestedIds -contains 'T48') {
     & 'R:\msys64\ucrt64\bin\python.exe' 'R:\tests\test_t48_cuda_format_matrix.py'
     if ($LASTEXITCODE -eq 0) { $totalPassed++ }
     else { $totalFailed++ }
+}
+if ($targeted -and ($totalPassed + $totalFailed + $totalSkipped) -eq 0) {
+    throw "No tests matched the requested selector(s): $($requestedIds -join ', ')."
 }
 Write-Host "Final summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED." -ForegroundColor $(if ($totalFailed -eq 0) { 'Green' } else { 'Red' })
 exit ([int]($totalFailed -ne 0))

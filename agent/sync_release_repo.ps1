@@ -143,10 +143,12 @@ Write-Host '  verified all new mpv patch files against the current source.' -For
 
 $filesToSync = @(
     'GEMINI.md',
+    'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
     'agent/update_nvjpeg_patch.ps1',
     'agent/project_preflight.ps1',
+    'agent/check_release_decoder.ps1',
     'agent/prepare_codec_matrix.ps1',
     'agent/prepare_release.ps1',
     'agent/sync_release_repo.ps1',
@@ -235,10 +237,12 @@ if (-not $Commit) {
 
 $stagePaths = @(
     'GEMINI.md',
+    'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
     'agent/update_nvjpeg_patch.ps1',
     'agent/project_preflight.ps1',
+    'agent/check_release_decoder.ps1',
     'agent/prepare_codec_matrix.ps1',
     'agent/prepare_release.ps1',
     'agent/sync_release_repo.ps1',

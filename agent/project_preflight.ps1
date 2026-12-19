@@ -1,7 +1,8 @@
 param(
     [string]$Version = '',
     [switch]$Release,
-    [switch]$RequireNvidia
+    [switch]$RequireNvidia,
+    [string]$ReleaseStagePath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,6 +115,19 @@ if ($Release) {
     Add-Check '7-Zip release compressor' ($null -ne $sevenZip) ($(if ($sevenZip) { $sevenZip } else { '7z.exe not found' }))
     Check-Path 'release mpv executable' 'R:\mpv-build-cuda-short\mpv.exe'
     Check-Path 'release ffmpeg executable' 'R:\install\bin\ffmpeg.exe'
+
+    $releaseGuard = Join-Path $PSScriptRoot 'check_release_decoder.ps1'
+    $guardArguments = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $releaseGuard,
+        '-RuntimeDirectory', 'R:\install\bin'
+    )
+    if ($ReleaseStagePath) {
+        $guardArguments += @('-StageDirectory', $ReleaseStagePath)
+    }
+    $guardOutput = @(& (Get-Command 'powershell.exe').Source @guardArguments 2>&1)
+    $guardExit = $LASTEXITCODE
+    $guardDetails = ($guardOutput | ForEach-Object { $_.ToString() }) -join ' '
+    Add-Check 'release decoder has no fault-injection markers' ($guardExit -eq 0) $guardDetails
 }
 
 if ($RequireNvidia) {

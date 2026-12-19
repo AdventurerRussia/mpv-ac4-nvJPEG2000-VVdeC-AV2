@@ -733,12 +733,33 @@ static inline int status_is_unsupported(nvjpeg2kStatus_t st)
 {
     return st == NVJPEG2K_STATUS_JPEG_NOT_SUPPORTED ||
            st == NVJPEG2K_STATUS_ARCH_MISMATCH ||
-           st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED;
+           st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED ||
+           st == NVJPEG2K_STATUS_TILE_TOO_LARGE;
 }
 
 static inline int status_is_corrupt(nvjpeg2kStatus_t st)
 {
     return st == NVJPEG2K_STATUS_BAD_JPEG;
+}
+
+static inline int status_is_unknown(nvjpeg2kStatus_t st)
+{
+    switch (st) {
+    case NVJPEG2K_STATUS_SUCCESS:
+    case NVJPEG2K_STATUS_NOT_INITIALIZED:
+    case NVJPEG2K_STATUS_INVALID_PARAMETER:
+    case NVJPEG2K_STATUS_BAD_JPEG:
+    case NVJPEG2K_STATUS_JPEG_NOT_SUPPORTED:
+    case NVJPEG2K_STATUS_ALLOCATOR_FAILURE:
+    case NVJPEG2K_STATUS_EXECUTION_FAILED:
+    case NVJPEG2K_STATUS_ARCH_MISMATCH:
+    case NVJPEG2K_STATUS_INTERNAL_ERROR:
+    case NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED:
+    case NVJPEG2K_STATUS_TILE_TOO_LARGE:
+        return 0;
+    default:
+        return 1;
+    }
 }
 
 static int cuda_enter(AVCodecContext *avctx, NVJPEG2KContext *ctx, CUcontext *saved)
@@ -1349,6 +1370,7 @@ static void free_device_mem(NVJPEG2KContext *ctx)
     free_sysmem_packed(ctx);
 }
 
+/* NVJ2K_PARSER_BEGIN */
 static uint16_t rb16(const uint8_t *p)
 {
     return ((uint16_t)p[0] << 8) | p[1];
@@ -1639,6 +1661,7 @@ static void parse_hints(const uint8_t *data, int size, int *rsiz, int *mct, int 
         i += len;
     }
 }
+/* NVJ2K_PARSER_END */
 
 static int container_is_yuv(AVCodecContext *avctx)
 {
@@ -2603,6 +2626,12 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         } else if (status_is_corrupt(st)) {
             fallback = 1;
             sticky = 0;
+        } else if (status_is_unknown(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                   (int)st);
+            fallback = 1;
+            sticky = 0;
         } else {
             ret = AVERROR_EXTERNAL;
         }
@@ -2615,6 +2644,12 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             fallback = 1;
             sticky = 1;
         } else if (status_is_corrupt(st)) {
+            fallback = 1;
+            sticky = 0;
+        } else if (status_is_unknown(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                   (int)st);
             fallback = 1;
             sticky = 0;
         } else {
@@ -2637,7 +2672,23 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     for (uint32_t c = 0; c < ncomp; c++) {
         st = ctx->fn.StreamGetImageComponentInfo(ctx->jpeg_stream, &comp_info[c], c);
         if (st != NVJPEG2K_STATUS_SUCCESS) {
-            ret = AVERROR_INVALIDDATA;
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: StreamGetImageComponentInfo failed (%d)\n", (int)st);
+            if (status_is_unsupported(st)) {
+                fallback = 1;
+                sticky = 1;
+            } else if (status_is_corrupt(st)) {
+                fallback = 1;
+                sticky = 0;
+            } else if (status_is_unknown(st)) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                       (int)st);
+                fallback = 1;
+                sticky = 0;
+            } else {
+                ret = AVERROR_INVALIDDATA;
+            }
             goto done;
         }
     }
@@ -2668,6 +2719,13 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 fallback = 1;
                 sticky = 1;
                 goto done;
+            } else if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                       (int)st);
+                fallback = 1;
+                sticky = 0;
+                goto done;
             }
         }
     }
@@ -2675,6 +2733,14 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     nvjpeg2kColorSpace_t jp2_cs = NVJPEG2K_COLORSPACE_UNKNOWN;
     if (have_meta && ctx->fn.StreamGetColorSpace) {
         st = ctx->fn.StreamGetColorSpace(ctx->jpeg_stream, &jp2_cs);
+        if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                   (int)st);
+            fallback = 1;
+            sticky = 0;
+            goto done;
+        }
         if (st != NVJPEG2K_STATUS_SUCCESS)
             jp2_cs = NVJPEG2K_COLORSPACE_UNKNOWN;
     }
@@ -2901,6 +2967,12 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
              * retry CUDA on the next one with the same component layout. */
             sticky = 0;
         } else if (status_is_corrupt(st)) {
+            fallback = 1;
+            sticky = 0;
+        } else if (status_is_unknown(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
+                   (int)st);
             fallback = 1;
             sticky = 0;
         } else {

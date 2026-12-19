@@ -1,9 +1,9 @@
 diff --git a/libavcodec/nvjpeg2k_loader.h b/libavcodec/nvjpeg2k_loader.h
 new file mode 100644
-index 00000000..03389530
+index 00000000..d4cce46d
 --- /dev/null
 +++ b/libavcodec/nvjpeg2k_loader.h
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,250 @@
 +/*
 + * nvJPEG2000 dynamic loader header
 + * Hand-crafted from DLL exports + NVIDIA nvJPEG2000 SDK documentation.
@@ -54,6 +54,7 @@ index 00000000..03389530
 +    NVJPEG2K_STATUS_ARCH_MISMATCH     = 7,
 +    NVJPEG2K_STATUS_INTERNAL_ERROR    = 8,
 +    NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED = 9,
++    NVJPEG2K_STATUS_TILE_TOO_LARGE = 10,
 +} nvjpeg2kStatus_t;
 +
 +typedef enum {
@@ -255,10 +256,10 @@ index 00000000..03389530
 +#endif /* AVCODEC_NVJPEG2K_LOADER_H */
 diff --git a/libavcodec/nvjpeg2kdec.c b/libavcodec/nvjpeg2kdec.c
 new file mode 100644
-index 00000000..7cb5b2e5
+index 00000000..e6b11af4
 --- /dev/null
 +++ b/libavcodec/nvjpeg2kdec.c
-@@ -0,0 +1,3441 @@
+@@ -0,0 +1,3513 @@
 +/*
 + * JPEG 2000 decoder using NVIDIA nvJPEG2000 GPU library (dynamic loading)
 + *
@@ -994,12 +995,33 @@ index 00000000..7cb5b2e5
 +{
 +    return st == NVJPEG2K_STATUS_JPEG_NOT_SUPPORTED ||
 +           st == NVJPEG2K_STATUS_ARCH_MISMATCH ||
-+           st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED;
++           st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED ||
++           st == NVJPEG2K_STATUS_TILE_TOO_LARGE;
 +}
 +
 +static inline int status_is_corrupt(nvjpeg2kStatus_t st)
 +{
 +    return st == NVJPEG2K_STATUS_BAD_JPEG;
++}
++
++static inline int status_is_unknown(nvjpeg2kStatus_t st)
++{
++    switch (st) {
++    case NVJPEG2K_STATUS_SUCCESS:
++    case NVJPEG2K_STATUS_NOT_INITIALIZED:
++    case NVJPEG2K_STATUS_INVALID_PARAMETER:
++    case NVJPEG2K_STATUS_BAD_JPEG:
++    case NVJPEG2K_STATUS_JPEG_NOT_SUPPORTED:
++    case NVJPEG2K_STATUS_ALLOCATOR_FAILURE:
++    case NVJPEG2K_STATUS_EXECUTION_FAILED:
++    case NVJPEG2K_STATUS_ARCH_MISMATCH:
++    case NVJPEG2K_STATUS_INTERNAL_ERROR:
++    case NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED:
++    case NVJPEG2K_STATUS_TILE_TOO_LARGE:
++        return 0;
++    default:
++        return 1;
++    }
 +}
 +
 +static int cuda_enter(AVCodecContext *avctx, NVJPEG2KContext *ctx, CUcontext *saved)
@@ -1610,6 +1632,7 @@ index 00000000..7cb5b2e5
 +    free_sysmem_packed(ctx);
 +}
 +
++/* NVJ2K_PARSER_BEGIN */
 +static uint16_t rb16(const uint8_t *p)
 +{
 +    return ((uint16_t)p[0] << 8) | p[1];
@@ -1900,6 +1923,7 @@ index 00000000..7cb5b2e5
 +        i += len;
 +    }
 +}
++/* NVJ2K_PARSER_END */
 +
 +static int container_is_yuv(AVCodecContext *avctx)
 +{
@@ -2864,6 +2888,12 @@ index 00000000..7cb5b2e5
 +        } else if (status_is_corrupt(st)) {
 +            fallback = 1;
 +            sticky = 0;
++        } else if (status_is_unknown(st)) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                   (int)st);
++            fallback = 1;
++            sticky = 0;
 +        } else {
 +            ret = AVERROR_EXTERNAL;
 +        }
@@ -2876,6 +2906,12 @@ index 00000000..7cb5b2e5
 +            fallback = 1;
 +            sticky = 1;
 +        } else if (status_is_corrupt(st)) {
++            fallback = 1;
++            sticky = 0;
++        } else if (status_is_unknown(st)) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                   (int)st);
 +            fallback = 1;
 +            sticky = 0;
 +        } else {
@@ -2898,7 +2934,23 @@ index 00000000..7cb5b2e5
 +    for (uint32_t c = 0; c < ncomp; c++) {
 +        st = ctx->fn.StreamGetImageComponentInfo(ctx->jpeg_stream, &comp_info[c], c);
 +        if (st != NVJPEG2K_STATUS_SUCCESS) {
-+            ret = AVERROR_INVALIDDATA;
++            av_log(avctx, AV_LOG_WARNING,
++                   "nvjpeg2k: StreamGetImageComponentInfo failed (%d)\n", (int)st);
++            if (status_is_unsupported(st)) {
++                fallback = 1;
++                sticky = 1;
++            } else if (status_is_corrupt(st)) {
++                fallback = 1;
++                sticky = 0;
++            } else if (status_is_unknown(st)) {
++                av_log(avctx, AV_LOG_WARNING,
++                       "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                       (int)st);
++                fallback = 1;
++                sticky = 0;
++            } else {
++                ret = AVERROR_INVALIDDATA;
++            }
 +            goto done;
 +        }
 +    }
@@ -2929,6 +2981,13 @@ index 00000000..7cb5b2e5
 +                fallback = 1;
 +                sticky = 1;
 +                goto done;
++            } else if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
++                av_log(avctx, AV_LOG_WARNING,
++                       "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                       (int)st);
++                fallback = 1;
++                sticky = 0;
++                goto done;
 +            }
 +        }
 +    }
@@ -2936,6 +2995,14 @@ index 00000000..7cb5b2e5
 +    nvjpeg2kColorSpace_t jp2_cs = NVJPEG2K_COLORSPACE_UNKNOWN;
 +    if (have_meta && ctx->fn.StreamGetColorSpace) {
 +        st = ctx->fn.StreamGetColorSpace(ctx->jpeg_stream, &jp2_cs);
++        if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                   (int)st);
++            fallback = 1;
++            sticky = 0;
++            goto done;
++        }
 +        if (st != NVJPEG2K_STATUS_SUCCESS)
 +            jp2_cs = NVJPEG2K_COLORSPACE_UNKNOWN;
 +    }
@@ -3162,6 +3229,12 @@ index 00000000..7cb5b2e5
 +             * retry CUDA on the next one with the same component layout. */
 +            sticky = 0;
 +        } else if (status_is_corrupt(st)) {
++            fallback = 1;
++            sticky = 0;
++        } else if (status_is_unknown(st)) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
++                   (int)st);
 +            fallback = 1;
 +            sticky = 0;
 +        } else {
