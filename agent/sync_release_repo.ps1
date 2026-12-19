@@ -14,6 +14,9 @@ $envScript = Join-Path $PSScriptRoot 'env.ps1'
 if ($Push -and -not $Commit) {
     throw '-Push requires -Commit so that only the reviewed staged state is published.'
 }
+if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Invalid release version '$Version'; expected MAJOR.MINOR.PATCH."
+}
 
 if (Test-Path -LiteralPath $envScript) {
     . $envScript
@@ -115,6 +118,33 @@ function Assert-NewFilePatchMatchesSource {
     }
 }
 
+if ($Version -and ($Commit -or $Push)) {
+    $releaseBranch = (Invoke-MirrorGit @('branch', '--show-current') | Select-Object -First 1).Trim()
+    if ($releaseBranch -ne 'main') {
+        throw "Versioned release commits must be made from main; current branch is '$releaseBranch'. No commit or push was performed."
+    }
+}
+
+if ($Commit) {
+    $stagedFiles = & git '-c' ("safe.directory={0}" -f $mirrorRoot) '-C' $mirrorRoot 'diff' '--cached' '--name-only' 2>&1
+    $stagedExit = $LASTEXITCODE
+    if ($stagedExit -ne 0) {
+        throw 'Unable to inspect the Git index before staging release files.'
+    }
+    if (@($stagedFiles | Where-Object { $_ -and $_.ToString().Trim() }).Count -gt 0) {
+        throw 'The Git index already contains staged changes. Commit or unstage them before using sync_release_repo.ps1 -Commit.'
+    }
+}
+
+if ($Version -and $Push) {
+    Invoke-MirrorGit @('fetch', 'origin', 'main') | Out-Null
+    $remoteIsAncestor = & git '-c' ("safe.directory={0}" -f $mirrorRoot) '-C' $mirrorRoot 'merge-base' '--is-ancestor' 'origin/main' 'HEAD' 2>&1
+    $ancestorExit = $LASTEXITCODE
+    if ($ancestorExit -ne 0) {
+        throw 'Local main is not ahead of origin/main. Fetch/fast-forward main before creating and pushing a versioned release commit.'
+    }
+}
+
 Write-Host '=== Synchronizing release mirror ===' -ForegroundColor Cyan
 
 if (-not $SkipPatchSync) {
@@ -193,10 +223,6 @@ foreach ($relativePath in $filesToSync) {
 }
 
 if ($Version) {
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-        throw "Invalid release version '$Version'; expected MAJOR.MINOR.PATCH."
-    }
-
     $rootNotes = Join-Path $projectRoot ("docs\releases\release_notes_{0}.md" -f $Version)
     $mirrorNotes = Join-Path $mirrorRoot ("docs\releases\release_notes_{0}.md" -f $Version)
     if (Test-Path -LiteralPath $rootNotes) {
@@ -222,8 +248,10 @@ if (-not $status) {
         if (-not $branch) {
             throw 'Cannot push: the mirror has no current branch.'
         }
-        Invoke-MirrorGit @('push', 'origin', $branch) | Out-Null
-        Write-Host ("Mirror is clean; pushed existing commits to origin/{0}." -f $branch) -ForegroundColor Green
+        $pushRef = if ($Version) { 'HEAD:refs/heads/main' } else { $branch }
+        Invoke-MirrorGit @('push', 'origin', $pushRef) | Out-Null
+        $pushTarget = if ($Version) { 'main' } else { $branch }
+        Write-Host ("Mirror is clean; pushed existing commits to origin/{0}." -f $pushTarget) -ForegroundColor Green
     } else {
         Write-Host 'Mirror is already clean; nothing to commit.' -ForegroundColor Green
     }
@@ -290,8 +318,10 @@ if ($Push) {
     if (-not $branch) {
         throw 'Cannot push: the mirror has no current branch.'
     }
-    Invoke-MirrorGit @('push', 'origin', $branch) | Out-Null
-    Write-Host ("Pushed origin/{0}." -f $branch) -ForegroundColor Green
+    $pushRef = if ($Version) { 'HEAD:refs/heads/main' } else { $branch }
+    Invoke-MirrorGit @('push', 'origin', $pushRef) | Out-Null
+    $pushTarget = if ($Version) { 'main' } else { $branch }
+    Write-Host ("Pushed origin/{0}." -f $pushTarget) -ForegroundColor Green
 } else {
     Write-Host 'Committed locally. No push was performed.' -ForegroundColor Green
 }

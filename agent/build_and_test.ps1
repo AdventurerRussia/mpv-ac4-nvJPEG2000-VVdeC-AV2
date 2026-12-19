@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Nvjpeg', 'Ffmpeg', 'Mpv', 'All')]
     [string]$Target = 'Nvjpeg',
+    [switch]$BuildOnly,
     [switch]$SkipTests,
     [switch]$SkipSamples,
     [switch]$ForceRecompileTests,
@@ -8,6 +9,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($BuildOnly -and ($SkipTests -or $SkipSamples -or $ForceRecompileTests -or $OnlyTests)) {
+    throw '-BuildOnly cannot be combined with test-selection or skip switches.'
+}
+
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $preflight = Join-Path $PSScriptRoot 'project_preflight.ps1'
 $fastNvjpeg = Join-Path $PSScriptRoot 'fast_rebuild_nvjpeg.ps1'
@@ -52,7 +58,9 @@ if ($Target -in @('Mpv', 'All')) {
     Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\mpv-build-cuda-short\mpv.exe')
 }
 
-if (-not $SkipTests) {
+if ($BuildOnly) {
+    Write-Host 'Build-only mode selected; tests and sample verification are left to the next workflow step.' -ForegroundColor Yellow
+} elseif (-not $SkipTests) {
     $testArguments = @()
     if ($ForceRecompileTests) {
         $testArguments += '-ForceRecompile'
@@ -65,10 +73,14 @@ if (-not $SkipTests) {
     Write-Warning 'Regression tests were explicitly skipped.'
 }
 
-if (-not $SkipSamples) {
+if (-not $BuildOnly -and -not $SkipSamples) {
     Invoke-ProjectScript $sampleRunner
-} else {
+} elseif (-not $BuildOnly) {
     Write-Warning 'JPEG 2000 sample verification was explicitly skipped.'
 }
 
-Write-Host "`nBuild and verification completed successfully." -ForegroundColor Green
+if ($BuildOnly) {
+    Write-Host "`nBuild completed successfully." -ForegroundColor Green
+} else {
+    Write-Host "`nBuild and verification completed successfully." -ForegroundColor Green
+}

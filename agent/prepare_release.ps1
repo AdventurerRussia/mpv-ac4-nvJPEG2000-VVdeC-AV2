@@ -32,6 +32,7 @@ function Invoke-ProjectScript {
 }
 
 Write-Host ("=== Preparing release {0} ===" -f $Version) -ForegroundColor Cyan
+Write-Host 'This script verifies and packages existing builds. Run build_and_test.ps1 -Target All -BuildOnly first when source inputs have changed.' -ForegroundColor DarkCyan
 
 Invoke-ProjectScript $preflight @('-Version', $Version, '-Release')
 
@@ -62,13 +63,12 @@ if (-not $SkipSamples) {
     Write-Warning 'JPEG 2000 sample verification was explicitly skipped.'
 }
 
-Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\MPV PLAYER AC-4\mpv.exe')
-
 $packageArguments = @('-Version', $Version)
 if ($OutputDir) {
     $packageArguments += @('-OutputDir', $OutputDir)
 }
 Invoke-ProjectScript $packager $packageArguments
+Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\MPV PLAYER AC-4\mpv.exe')
 
 $resolvedOutputDir = if ($OutputDir) { $OutputDir } else { "R:\release_assets_$Version" }
 $zipPath = Join-Path $resolvedOutputDir "MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
@@ -78,4 +78,4 @@ if (-not (Test-Path -LiteralPath $zipPath)) {
 
 Write-Host "`nRelease preparation completed successfully." -ForegroundColor Green
 Write-Host ("Archive: {0}" -f $zipPath)
-Write-Host 'Next steps are intentionally separate: sync the mirror, commit/push, then create the GitHub release.'
+Write-Host 'Next steps: review the mirror sync, commit/push from main, then create the GitHub release.'

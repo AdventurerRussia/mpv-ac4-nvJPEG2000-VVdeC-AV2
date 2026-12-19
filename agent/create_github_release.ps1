@@ -31,6 +31,52 @@ if (-not $Version -and $TagName -match '^v?(\d+\.\d+\.\d+)$') {
     $Version = $Matches[1]
 }
 
+$targetCommitish = 'main'
+$sourceHead = ''
+$releaseGitRoot = $null
+if ($Version) {
+    if ($TagName -ne "v$Version") {
+        throw "Versioned releases must use tag v$Version; received '$TagName'."
+    }
+
+    $releaseGitRoot = if (Test-Path -LiteralPath (Join-Path $projectRoot '.git')) {
+        $projectRoot
+    } else {
+        Join-Path $projectRoot 'mpv-ac4-repo'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $releaseGitRoot '.git'))) {
+        throw "Release mirror Git repository is unavailable: $releaseGitRoot"
+    }
+
+    $safeDirectory = "safe.directory=$releaseGitRoot"
+    $branchOutput = & git '-c' $safeDirectory '-C' $releaseGitRoot 'branch' '--show-current' 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to read the release mirror branch.'
+    }
+    $releaseBranch = ($branchOutput | Select-Object -First 1).ToString().Trim()
+    if ($releaseBranch -ne 'main') {
+        throw "Versioned GitHub releases must be created from main; current branch is '$releaseBranch'."
+    }
+
+    $workingTree = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'status' '--porcelain' 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to inspect the release mirror working tree.'
+    }
+    if (@($workingTree | Where-Object { $_ -and $_.ToString().Trim() }).Count -gt 0) {
+        throw 'The release mirror must be clean before creating a versioned GitHub release.'
+    }
+
+    $headOutput = & git '-c' $safeDirectory '-C' $releaseGitRoot 'rev-parse' 'HEAD' 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to resolve the release source commit.'
+    }
+    $targetCommitish = ($headOutput | Select-Object -First 1).ToString().Trim()
+    $sourceHead = $targetCommitish
+    if ($sourceHead -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Git returned an invalid release commit ID: '$sourceHead'."
+    }
+}
+
 if (-not $ZipPath -and $Version) {
     $ZipPath = "R:\release_assets_$Version\MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
 }
@@ -58,13 +104,17 @@ if (-not $ReleaseTitle) {
 }
 
 $bodyText = [System.IO.File]::ReadAllText($NotesPath, [System.Text.Encoding]::UTF8)
+$releaseHeadingPattern = "(?m)^## v{0} \u2014 " -f [regex]::Escape($Version)
+if ($Version -and $bodyText -notmatch $releaseHeadingPattern) {
+    throw 'Release notes must start with the expected version heading.'
+}
 $payloadObject = @{
     tag_name         = $TagName
     name             = $ReleaseTitle
     body             = $bodyText
     draft            = [bool]$Draft
     prerelease       = [bool]$Prerelease
-    target_commitish = 'main'
+    target_commitish = $targetCommitish
 }
 $payload = $payloadObject | ConvertTo-Json -Depth 4
 
@@ -73,12 +123,57 @@ Write-Host ("Repository: {0}" -f $Repo)
 Write-Host ("Tag:        {0}" -f $TagName)
 Write-Host ("Title:      {0}" -f $ReleaseTitle)
 Write-Host ("Notes:      {0}" -f $NotesPath)
+if ($Version) {
+    Write-Host ("Source:     {0} ({1})" -f $releaseBranch, $targetCommitish)
+}
 Write-Host ("Archive:    {0} ({1:N1} MB)" -f $ZipPath, ($zipFile.Length / 1MB))
 Write-Host ("Mode:       {0}" -f $(if ($Overwrite) { 'create or update' } else { 'create only' }))
 
 if ($DryRun) {
     Write-Host 'Dry run complete. No credentials were read and no GitHub request was sent.' -ForegroundColor Yellow
     return
+}
+
+if ($Version) {
+    $safeDirectory = "safe.directory=$releaseGitRoot"
+    $remoteMain = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' 'origin' 'refs/heads/main' 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to verify origin/main before creating the release.'
+    }
+    $remoteMainHash = if ($remoteMain.Count -gt 0) { ($remoteMain[0] -split '\s+')[0] } else { '' }
+
+    $tagRefs = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' '--tags' 'origin' "refs/tags/$TagName" "refs/tags/$TagName^{}" 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to verify the remote tag $TagName."
+    }
+    $remoteTagObject = ''
+    $remoteTagCommit = ''
+    foreach ($row in $tagRefs) {
+        $parts = $row.ToString() -split '\s+'
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[1] -eq "refs/tags/$TagName^{}") {
+            $remoteTagCommit = $parts[0]
+            break
+        }
+        if ($parts[1] -eq "refs/tags/$TagName") {
+            $remoteTagObject = $parts[0]
+        }
+    }
+    if (-not $remoteTagCommit) {
+        $remoteTagCommit = $remoteTagObject
+    }
+    if ($remoteTagCommit) {
+        $targetCommitish = $remoteTagCommit
+    } elseif ($remoteMainHash -ne $sourceHead) {
+        throw "No remote tag exists, and release source HEAD $sourceHead does not match origin/main $remoteMainHash. Push the reviewed main commit before creating the release."
+    }
+    if ($targetCommitish -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Unable to resolve the release source commit for $TagName."
+    }
+    $payloadObject.target_commitish = $targetCommitish
+    $payload = $payloadObject | ConvertTo-Json -Depth 4
+    $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+    Write-Host ("Verified release tag source: {0} -> {1}." -f $TagName, $targetCommitish) -ForegroundColor Green
 }
 
 $credentialInput = "protocol=https`nhost=github.com`n"

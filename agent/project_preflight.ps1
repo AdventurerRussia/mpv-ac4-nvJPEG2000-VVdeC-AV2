@@ -53,6 +53,35 @@ function Check-Path {
     Add-Check $Name $exists ($(if ($exists) { $Path } else { "missing: $Path" })) $Required
 }
 
+function Add-ReleaseArtifactFreshness {
+    param(
+        [string]$Name,
+        [string[]]$SourcePaths,
+        [string]$ArtifactPath
+    )
+
+    $missingSources = @($SourcePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($missingSources.Count -gt 0) {
+        Add-Check $Name $false ("missing build input(s): {0}" -f ($missingSources -join ', '))
+        return
+    }
+    if (-not (Test-Path -LiteralPath $ArtifactPath -PathType Leaf)) {
+        Add-Check $Name $false ("missing build artifact: {0}" -f $ArtifactPath)
+        return
+    }
+
+    $sourceTime = ($SourcePaths | ForEach-Object { (Get-Item -LiteralPath $_ -Force).LastWriteTimeUtc } |
+        Sort-Object -Descending | Select-Object -First 1)
+    $artifactTime = (Get-Item -LiteralPath $ArtifactPath -Force).LastWriteTimeUtc
+    $fresh = $sourceTime -le $artifactTime
+    $details = if ($fresh) {
+        "build artifact is newer than its tracked inputs: $ArtifactPath"
+    } else {
+        "build input is newer than artifact (input=$sourceTime, artifact=$artifactTime)"
+    }
+    Add-Check $Name $fresh $details
+}
+
 Write-Host '=== Project preflight ===' -ForegroundColor Cyan
 Write-Host ("Root: {0}" -f $projectRoot)
 
@@ -106,6 +135,15 @@ if ($Release) {
         Add-Check 'release notes' ($null -ne $notesPath) ($(if ($notesPath) { $notesPath } else { "missing release_notes_$Version.md" }))
     }
 
+    if (Test-Path -LiteralPath (Join-Path $repoPath '.git')) {
+        $releaseBranch = & git '-c' ("safe.directory={0}" -f $repoPath) '-C' $repoPath 'branch' '--show-current' 2>$null
+        $branchExit = $LASTEXITCODE
+        $releaseBranch = if ($releaseBranch) { ($releaseBranch | Select-Object -First 1).ToString().Trim() } else { '' }
+        Add-Check 'release mirror branch' ($branchExit -eq 0 -and $releaseBranch -eq 'main') ($(if ($releaseBranch) { $releaseBranch } else { 'unable to determine current branch' }))
+    } else {
+        Add-Check 'release mirror branch' $false 'repository mirror is unavailable'
+    }
+
     $sevenZip = @(
         (Get-Command '7z.exe' -ErrorAction SilentlyContinue).Source,
         (Get-Command '7z' -ErrorAction SilentlyContinue).Source,
@@ -115,6 +153,20 @@ if ($Release) {
     Add-Check '7-Zip release compressor' ($null -ne $sevenZip) ($(if ($sevenZip) { $sevenZip } else { '7z.exe not found' }))
     Check-Path 'release mpv executable' 'R:\mpv-build-cuda-short\mpv.exe'
     Check-Path 'release ffmpeg executable' 'R:\install\bin\ffmpeg.exe'
+
+    Add-ReleaseArtifactFreshness 'release FFmpeg decoder build is current' @(
+        'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c',
+        'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_loader.h',
+        'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_pack.h',
+        'R:\src\ffmpeg-upstream\libavutil\hwcontext_cuda.c'
+    ) 'R:\install\bin\avcodec-63.dll'
+    Add-ReleaseArtifactFreshness 'release mpv build is current' @(
+        'R:\src\mpv\video\decode\vd_lavc.c',
+        'R:\src\mpv\video\out\hwdec\hwdec_cuda.c',
+        'R:\src\mpv\video\out\hwdec\hwdec_cuda_d3d11.c',
+        'R:\src\mpv\player\nvapi_pstate.c',
+        'R:\src\mpv\options\options.c'
+    ) 'R:\mpv-build-cuda-short\mpv.exe'
 
     $releaseGuard = Join-Path $PSScriptRoot 'check_release_decoder.ps1'
     $guardArguments = @(
