@@ -168,6 +168,19 @@ if ($Release) {
         'R:\src\mpv\options\options.c'
     ) 'R:\mpv-build-cuda-short\mpv.exe'
 
+    if ($notesPath) {
+        $artifactCheck = Join-Path $PSScriptRoot 'check_release_artifacts.ps1'
+        $artifactOutput = @(& (Get-Command 'powershell.exe').Source '-NoProfile' '-ExecutionPolicy' 'Bypass' '-File' $artifactCheck `
+            '-Version' $Version `
+            '-MpvPath' 'R:\mpv-build-cuda-short\mpv.exe' `
+            '-FfmpegPath' 'R:\install\bin\ffmpeg.exe' `
+            '-RuntimeDirectory' 'R:\install\bin' `
+            '-NotesPath' $notesPath 2>&1)
+        $artifactExit = $LASTEXITCODE
+        $artifactDetails = ($artifactOutput | ForEach-Object { $_.ToString() }) -join ' '
+        Add-Check 'release binary versions match notes' ($artifactExit -eq 0) $artifactDetails
+    }
+
     $releaseGuard = Join-Path $PSScriptRoot 'check_release_decoder.ps1'
     $guardArguments = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $releaseGuard,
