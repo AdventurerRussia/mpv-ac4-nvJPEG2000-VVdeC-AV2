@@ -41,6 +41,12 @@
 #include <inttypes.h>
 #include <stdatomic.h>
 
+enum NVJPEG2KYuvHint {
+    NVJPEG2K_YUV_HINT_AUTO = 0,
+    NVJPEG2K_YUV_HINT_CONTAINER,
+    NVJPEG2K_YUV_HINT_RGB,
+};
+
 #ifdef _WIN32
 
 #include <windows.h>
@@ -92,6 +98,9 @@ typedef struct NVJPEG2KThreadState {
     int has_unsupported_sig;
     int force_sw;
     atomic_uint decode_gate;
+    /* Once CUDA frame output allocation fails, keep frame threads on
+     * system-memory output until a decoder flush allows another attempt. */
+    atomic_int system_memory_output;
 } NVJPEG2KThreadState;
 
 #define NVJPEG2K_DECODE_GATE_CLOSED (1u << 31)
@@ -117,6 +126,7 @@ typedef struct NVJPEG2KContext {
     int                   owns_cuda_ctx;
     int                   hw_mode;
     int                   hw_pool_size;
+    int                   jp2_yuv_hint;
     AVBufferRef           *hw_frames_ref;
     AVBufferRef           *thread_state_ref;
     enum AVPixelFormat     hw_sw_format;
@@ -601,6 +611,7 @@ static int nvjpeg2k_thread_state_init(NVJPEG2KContext *ctx)
         return AVERROR_EXTERNAL;
     }
     atomic_init(&state->decode_gate, 0);
+    atomic_init(&state->system_memory_output, 0);
     ctx->thread_state_ref = av_buffer_create((uint8_t *)state, sizeof(*state),
                                              nvjpeg2k_thread_state_free, NULL, 0);
     if (!ctx->thread_state_ref) {
@@ -1666,13 +1677,18 @@ static void set_dcp_color_metadata(AVFrame *frame)
 }
 
 static enum NVColor classify_color(AVCodecContext *avctx, nvjpeg2kColorSpace_t jp2_cs,
-                                   uint32_t ncomp, int prec, int rsiz, int mct)
+                                   uint32_t ncomp, int prec, int rsiz, int mct,
+                                   int yuv_hint)
 {
     if (ncomp == 3 && prec == 12 && cinema_rsiz(rsiz))
         return NVCOL_XYZ;
     if (jp2_cs == NVJPEG2K_COLORSPACE_SRGB)
         return NVCOL_RGB;
     if (jp2_cs == NVJPEG2K_COLORSPACE_SYCC)
+        return NVCOL_YUV;
+    if (yuv_hint == NVJPEG2K_YUV_HINT_RGB)
+        return NVCOL_RGB;
+    if (yuv_hint == NVJPEG2K_YUV_HINT_CONTAINER && container_is_yuv(avctx))
         return NVCOL_YUV;
     if (mct > 0)
         return NVCOL_RGB;
@@ -2092,6 +2108,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
             return AVERROR(ENOMEM);
         ctx->sw->flags = avctx->flags;
         ctx->sw->flags2 = avctx->flags2;
+        ctx->sw->err_recognition = avctx->err_recognition;
+        ctx->sw->skip_frame = avctx->skip_frame;
         ctx->sw->width = avctx->width;
         ctx->sw->height = avctx->height;
         ctx->sw->pix_fmt = AV_PIX_FMT_NONE;
@@ -2126,6 +2144,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     ctx->sw->colorspace = avctx->colorspace;
     ctx->sw->color_range = avctx->color_range;
     ctx->sw->chroma_sample_location = avctx->chroma_sample_location;
+    ctx->sw->err_recognition = avctx->err_recognition;
+    ctx->sw->skip_frame = avctx->skip_frame;
 
     av_frame_unref(frame);
     ret = avcodec_send_packet(ctx->sw, avpkt);
@@ -2665,7 +2685,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         sig.sgn[c] = c < ncomp ? comp_info[c].sgn : 0;
     }
 
-    col = classify_color(avctx, jp2_cs, ncomp, prec, rsiz, mct);
+    col = classify_color(avctx, jp2_cs, ncomp, prec, rsiz, mct,
+                         ctx->jp2_yuv_hint);
     pix_fmt = select_pixel_format(ncomp, comp_info, col, plane_map);
     if (pix_fmt == AV_PIX_FMT_NONE) {
         av_log(avctx, AV_LOG_INFO, "nvjpeg2k: pixel format is not supported on the GPU\n");
@@ -2687,6 +2708,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         ((pix_fmt != AV_PIX_FMT_YA8 && pix_fmt != AV_PIX_FMT_YA16LE) ||
          prepare_ya_pack_kernel(avctx, ctx))) {
         enum AVPixelFormat selected;
+        NVJPEG2KThreadState *thread_state = nvjpeg2k_thread_state(ctx);
+        int force_system_memory = thread_state &&
+            atomic_load_explicit(&thread_state->system_memory_output,
+                                 memory_order_acquire);
         int need_neg = !ctx->neg_valid ||
                        ctx->neg_sw_pix_fmt != pix_fmt ||
                        ctx->neg_width != img_info.image_width ||
@@ -2694,7 +2719,15 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                        (ctx->neg_selected == AV_PIX_FMT_CUDA && !avctx->hw_frames_ctx);
 
         avctx->sw_pix_fmt = pix_fmt;
-        if (need_neg) {
+        if (force_system_memory) {
+            selected = pix_fmt;
+            ctx->neg_sw_pix_fmt = pix_fmt;
+            ctx->neg_selected = pix_fmt;
+            ctx->neg_width = img_info.image_width;
+            ctx->neg_height = img_info.image_height;
+            ctx->neg_valid = 1;
+            avctx->pix_fmt = pix_fmt;
+        } else if (need_neg) {
             enum AVPixelFormat candidates[] = {
                 AV_PIX_FMT_CUDA, pix_fmt, AV_PIX_FMT_NONE
             };
@@ -2725,21 +2758,40 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                        "nvjpeg2k: CUDA frame setup failed, using system-memory fallback\n");
                 av_buffer_unref(&avctx->hw_frames_ctx);
             } else {
-                use_hw = 1;
-                avctx->pix_fmt = AV_PIX_FMT_CUDA;
-                avctx->bits_per_raw_sample = prec;
                 ret = av_hwframe_get_buffer(ctx->hw_frames_ref, frame, 0);
                 if (ret < 0) {
                     av_log(avctx, AV_LOG_WARNING,
-                           "nvjpeg2k: CUDA frame allocation failed (%d)\n", ret);
-                    goto done;
+                           "nvjpeg2k: CUDA frame allocation failed (%d), using system-memory output\n",
+                           ret);
+                    av_frame_unref(frame);
+                    av_buffer_unref(&avctx->hw_frames_ctx);
+                    av_buffer_unref(&ctx->hw_frames_ref);
+                    ctx->hw_sw_format = AV_PIX_FMT_NONE;
+                    ctx->neg_sw_pix_fmt = pix_fmt;
+                    ctx->neg_selected = pix_fmt;
+                    ctx->neg_width = img_info.image_width;
+                    ctx->neg_height = img_info.image_height;
+                    ctx->neg_valid = 1;
+                    if (thread_state)
+                        atomic_store_explicit(&thread_state->system_memory_output, 1,
+                                              memory_order_release);
+                    avctx->pix_fmt = pix_fmt;
+                    avctx->sw_pix_fmt = pix_fmt;
+                } else {
+                    use_hw = 1;
+                    avctx->pix_fmt = AV_PIX_FMT_CUDA;
+                    avctx->bits_per_raw_sample = prec;
+                    av_log(avctx, AV_LOG_DEBUG,
+                           "nvjpeg2k: using CUDA frame planes for %ux%u\n",
+                           img_info.image_width, img_info.image_height);
                 }
-                av_log(avctx, AV_LOG_DEBUG,
-                       "nvjpeg2k: using CUDA frame planes for %ux%u\n",
-                       img_info.image_width, img_info.image_height);
             }
         } else {
             av_buffer_unref(&avctx->hw_frames_ctx);
+            if (force_system_memory) {
+                av_buffer_unref(&ctx->hw_frames_ref);
+                ctx->hw_sw_format = AV_PIX_FMT_NONE;
+            }
         }
     } else {
         ctx->neg_valid = 0;
@@ -2844,7 +2896,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: Decode failed (%d)\n", (int)st);
         if (status_is_unsupported(st)) {
             fallback = 1;
-            sticky = 1;
+            /* Decode() can reject frame-level coding parameters that are not
+             * part of the SIZ signature.  Fall back for this packet, then
+             * retry CUDA on the next one with the same component layout. */
+            sticky = 0;
         } else if (status_is_corrupt(st)) {
             fallback = 1;
             sticky = 0;
@@ -3050,6 +3105,10 @@ static void nvjpeg2k_decode_flush(AVCodecContext *avctx)
 {
     NVJPEG2KContext *ctx = avctx->priv_data;
     ctx->neg_valid = 0;
+    NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);
+    if (state)
+        atomic_store_explicit(&state->system_memory_output, 0,
+                              memory_order_release);
     if (ctx->sw)
         avcodec_flush_buffers(ctx->sw);
 }
@@ -3253,6 +3312,7 @@ typedef struct NVJPEG2KContext {
     AVClass *av_class;
     int      gpu_device;
     int      hw_pool_size;
+    int      jp2_yuv_hint;
     int      nvapi_pstate_mode;
     int      nvapi_restore;
 } NVJPEG2KContext;
@@ -3293,11 +3353,26 @@ static const AVOption options[] = {
     { "gpu", "NVIDIA GPU index", OFFSET(gpu_device), AV_OPT_TYPE_INT,
       { .i64 = 0 }, 0, 15, FLAGS },
     { "nvapi_pstate", "NVAPI power management mode (0=Adaptive, 1=MaxPerf, -1=Disabled)",
-      OFFSET(nvapi_pstate_mode), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 5, FLAGS },
+      OFFSET(nvapi_pstate_mode), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 1, FLAGS },
     { "nvapi_restore", "Restore the previous NVAPI power mode when the decoder closes (0=keep, 1=restore)",
       OFFSET(nvapi_restore), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 1, FLAGS },
-    { "hw_pool_size", "Initial CUDA frame pool size (0=auto: 2 + extra_hw_frames)",
+    { "hw_pool_size", "Initial CUDA frame pool size (0=auto: 2 + extra_hw_frames, "
+                      "or thread_count + 1 + extra_hw_frames with frame threads)",
       OFFSET(hw_pool_size), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16, FLAGS },
+    { "jp2_yuv_hint", "Color interpretation for raw 3-component JPEG 2000 "
+                       "without JP2 color metadata",
+      OFFSET(jp2_yuv_hint), AV_OPT_TYPE_INT, { .i64 = NVJPEG2K_YUV_HINT_AUTO },
+      NVJPEG2K_YUV_HINT_AUTO, NVJPEG2K_YUV_HINT_RGB, FLAGS, .unit = "jp2_yuv_hint" },
+    { "auto", "Keep the existing MCT and container color hint heuristic", 0,
+      AV_OPT_TYPE_CONST, { .i64 = NVJPEG2K_YUV_HINT_AUTO }, INT_MIN, INT_MAX, FLAGS,
+      .unit = "jp2_yuv_hint" },
+    { "container", "Prefer a recognized container YUV matrix over MCT for "
+                   "ambiguous raw streams", 0,
+      AV_OPT_TYPE_CONST, { .i64 = NVJPEG2K_YUV_HINT_CONTAINER }, INT_MIN, INT_MAX, FLAGS,
+      .unit = "jp2_yuv_hint" },
+    { "rgb", "Treat raw 3-component streams without JP2 color metadata as RGB", 0,
+      AV_OPT_TYPE_CONST, { .i64 = NVJPEG2K_YUV_HINT_RGB }, INT_MIN, INT_MAX, FLAGS,
+      .unit = "jp2_yuv_hint" },
     { NULL },
 };
 

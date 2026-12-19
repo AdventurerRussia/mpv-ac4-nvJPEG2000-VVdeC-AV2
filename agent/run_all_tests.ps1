@@ -151,7 +151,7 @@ try {
         try {
             $dependencies = @($src.FullName)
             if ($id -in $apiTests) { $dependencies += 'R:\tests\jpeg2000_api_helpers.h' }
-            if ($id -in @(5, 6, 7, 12, 16, 17, 22, 51, 52, 53)) {
+            if ($id -in @(5, 6, 7, 12, 16, 17, 22, 49, 51, 52, 53)) {
                 $dependencies += 'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_loader.h'
             }
             if ($id -eq 23) { $dependencies += 'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_pack.h' }
@@ -164,7 +164,7 @@ try {
                 $libraries = ''
                 if ($id -in $apiTests) {
                     $flags = '-I/r/install/include'
-                if ($id -in @(51, 52, 53)) { $flags += ' -I/r/src/ffmpeg-upstream/libavcodec' }
+                if ($id -in @(49, 51, 52, 53)) { $flags += ' -I/r/src/ffmpeg-upstream/libavcodec' }
                     $libraries = '-L/r/install/lib -lavformat -lavcodec -lavutil'
                 } elseif ($id -in $codecTests) {
                     $flags += ' -I/r/install/include'
