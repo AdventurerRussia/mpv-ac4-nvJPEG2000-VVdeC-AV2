@@ -45,6 +45,76 @@ function Invoke-MirrorGit {
     return @($output)
 }
 
+function Assert-NewFilePatchMatchesSource {
+    param(
+        [string]$PatchPath,
+        [string]$RelativePath,
+        [string]$SourcePath
+    )
+
+    if (-not (Test-Path -LiteralPath $PatchPath)) {
+        throw "Patch file is missing: $PatchPath"
+    }
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        throw "Patch source is missing: $SourcePath"
+    }
+
+    $patchLines = [System.IO.File]::ReadAllLines($PatchPath)
+    $diffMarker = "diff --git a/$RelativePath b/$RelativePath"
+    $diffIndices = @()
+    for ($i = 0; $i -lt $patchLines.Length; $i++) {
+        if ($patchLines[$i] -ceq $diffMarker) {
+            $diffIndices += $i
+        }
+    }
+    if ($diffIndices.Count -ne 1) {
+        throw "Expected one patch section for $RelativePath; found $($diffIndices.Count)."
+    }
+
+    $newFileMarker = "+++ b/$RelativePath"
+    $markerIndex = [Array]::IndexOf($patchLines, $newFileMarker, $diffIndices[0])
+    if ($markerIndex -lt 0) {
+        throw "Patch section for $RelativePath has no new-file header."
+    }
+
+    $hunkStart = -1
+    for ($i = $markerIndex + 1; $i -lt $patchLines.Length; $i++) {
+        if ($patchLines[$i].StartsWith('@@')) {
+            $hunkStart = $i + 1
+            break
+        }
+        if ($patchLines[$i].StartsWith('diff --git ')) {
+            break
+        }
+    }
+    if ($hunkStart -lt 0) {
+        throw "Patch section for $RelativePath has no content hunk."
+    }
+
+    $addedLines = [System.Collections.Generic.List[string]]::new()
+    for ($i = $hunkStart; $i -lt $patchLines.Length; $i++) {
+        $line = $patchLines[$i]
+        if ($line.StartsWith('diff --git ')) {
+            break
+        }
+        if ($line.StartsWith('+')) {
+            $addedLines.Add($line.Substring(1))
+            continue
+        }
+        if ($line.StartsWith('\')) {
+            continue
+        }
+        break
+    }
+
+    $patchText = [string]::Join("`n", $addedLines.ToArray()) + "`n"
+    $sourceText = [System.IO.File]::ReadAllText($SourcePath)
+    $sourceText = ($sourceText -replace "`r`n", "`n") -replace "`r", "`n"
+    if ($patchText -cne $sourceText) {
+        throw "Patch content for $RelativePath does not match the current source file."
+    }
+}
+
 Write-Host '=== Synchronizing release mirror ===' -ForegroundColor Cyan
 
 if (-not $SkipPatchSync) {
@@ -56,6 +126,12 @@ if (-not $SkipPatchSync) {
         }
     }
 }
+
+Assert-NewFilePatchMatchesSource `
+    -PatchPath (Join-Path $projectRoot 'patches\mpv-0.42.0-cuda-d3d11-interop.patch') `
+    -RelativePath 'video/out/hwdec/hwdec_cuda_d3d11.c' `
+    -SourcePath (Join-Path $projectRoot 'src\mpv\video\out\hwdec\hwdec_cuda_d3d11.c')
+Write-Host '  verified CUDA/D3D11 patch content against the current mpv source.' -ForegroundColor Green
 
 $filesToSync = @(
     'GEMINI.md',

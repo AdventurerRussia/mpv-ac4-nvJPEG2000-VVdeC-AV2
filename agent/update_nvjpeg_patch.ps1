@@ -8,14 +8,24 @@ $LOCAL_PATCH = "R:\patches\ffmpeg-9.0.2-nvjpeg2k.patch"
 # Use git diff from ffmpeg-upstream against initial upstream state
 $cmd = "cd /r/src/ffmpeg-upstream && git diff n9.0.2 -- libavcodec/nvjpeg2kdec.c libavcodec/nvjpeg2k_loader.h libavutil/hwcontext_cuda.c libavutil/hwcontext_cuda.h"
 $patchContent = & powershell -ExecutionPolicy Bypass -File "R:\agent\msys.ps1" $cmd
+$patchDiffExit = $LASTEXITCODE
+if ($patchDiffExit -ne 0) {
+    throw "Could not generate the FFmpeg patch diff (exit $patchDiffExit)."
+}
+if (-not $patchContent) {
+    throw 'The FFmpeg patch diff is empty; refusing to overwrite the synchronized patch.'
+}
 
-# nvjpeg2k_pack.h is a new internal header and is intentionally not staged in
-# the working tree.  Add its standalone /dev/null diff to the generated patch
-# without changing the user's index state.
+# nvjpeg2k_pack.h is new relative to the n9.0.2 base. Emit it separately so the
+# patch stays stable whether the working copy tracks the file or not, and keep
+# this new-file section at the end of the generated patch.
 $headerDiffCmd = "cd /r/src/ffmpeg-upstream && git diff --no-index -- /dev/null libavcodec/nvjpeg2k_pack.h"
 $headerDiff = & powershell -ExecutionPolicy Bypass -File "R:\agent\msys.ps1" $headerDiffCmd
-if ($LASTEXITCODE -eq 1 -and $headerDiff) {
+$headerDiffExit = $LASTEXITCODE
+if ($headerDiffExit -eq 1 -and $headerDiff) {
     $patchContent = @($patchContent) + @($headerDiff)
+} elseif ($headerDiffExit -ne 0) {
+    throw "Could not generate the standalone nvjpeg2k_pack.h patch (exit $headerDiffExit)."
 }
 
 if ($patchContent) {
@@ -26,7 +36,13 @@ if ($patchContent) {
         ($_ -replace "`r$", "") -replace "[ \t]+$", ""
     })
 
-    # If nvjpeg files are untracked in git upstream, create diff manually
+    $packHeaderDiff = 'diff --git a/libavcodec/nvjpeg2k_pack.h b/libavcodec/nvjpeg2k_pack.h'
+    $packHeaderDiffCount = @($patchContent | Where-Object { $_ -ceq $packHeaderDiff }).Count
+    if ($packHeaderDiffCount -ne 1) {
+        throw "Expected exactly one nvjpeg2k_pack.h section in the generated patch; found $packHeaderDiffCount."
+    }
+
+    # Keep the release mirror's source snapshots synchronized with FFmpeg.
     $srcDec = "R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c"
     $srcLoader = "R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_loader.h"
     $srcPack = "R:\src\ffmpeg-upstream\libavcodec\nvjpeg2k_pack.h"
