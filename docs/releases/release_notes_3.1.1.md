@@ -13,6 +13,7 @@
 
 - Add release checks for uncommitted changes and source consistency across the FFmpeg, mpv and release repositories before publication.
 - Check the release ZIP against the current player, FFmpeg binaries and reviewed Lua script before upload. Reject missing or mismatched files, conflicting player settings and duplicate or unexpected archive entries.
+- Bind every release binary to the clean FFmpeg/mpv source commits with SHA-256 provenance, reject hidden Git working-tree edits, and require the complete FFmpeg patch chain to reproduce the checked-out source.
 
 #### Color compatibility
 
@@ -22,6 +23,13 @@
 
 - `patches/ffmpeg-9.0.2-ac4.patch` — synchronize the patch with the committed AC-4 decoder source.
 - `patches/ffmpeg-9.0.2-libdav2d.patch` — synchronize the AV2 integration with the ordered FFmpeg patch chain.
+
+### Verification
+
+- Full release regression: 57 passed, 0 failed, 0 skipped, including T67's four-patch reconstruction and T68's source, provenance and payload guard tests.
+- JPEG 2000 sample verification: 29 passed, 0 failed; four NLT samples emitted expected warnings.
+- Release preflight: 35/35 checks passed. The archive contains 69 files in 6 folders, passed 7-Zip integrity validation, and was compared against current build outputs and portable runtime before publication.
+- Compute Sanitizer was not available; parser mutation checks therefore do not establish sanitizer-backed memory safety.
 
 ### Component Versions
 
