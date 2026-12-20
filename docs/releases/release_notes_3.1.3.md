@@ -54,4 +54,6 @@ mpv CUDA/D3D11 playback (first 10 seconds, untimed, 4 decoder threads):
 - **mpv**: v0.42.0-dev-g542483575.
 - **FFmpeg**: n9.0.2-10-g76e7e89b / libavcodec 63.
 - **nvJPEG2000**: 0.12.0.
-- **libplacebo**: v7.387.0.
+- **VVdeC**: 3.4.0-dev (`00607ca`).
+- **libdav2d**: 0.0.1 (API 1.0.0).
+- **yt-dlp**: 2026.12.12.
