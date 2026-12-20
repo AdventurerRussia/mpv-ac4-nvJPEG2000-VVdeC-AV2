@@ -77,6 +77,9 @@ New-Item -ItemType Directory -Path "$STAGE_DIR\$INNER_DIR" | Out-Null
 @'
 # Automatic NVIDIA/AMD hardware path. No launcher is required.
 vd=jpeg2000_nvjpeg
+# Color hint for raw JPEG 2000 without JP2 color metadata: auto, container, or rgb.
+# Keep this off globally; vd-lavc-o is forwarded to every FFmpeg decoder.
+# vd-lavc-o=jp2_yuv_hint=auto
 hwdec=nvdec,d3d11va
 hwdec-codecs=all
 vo=gpu-next
@@ -291,7 +294,7 @@ foreach ($required in 'vd=jpeg2000_nvjpeg', 'hwdec=nvdec,d3d11va', 'hwdec-codecs
                          'vo=gpu-next', 'gpu-api=d3d11', 'gpu-context=d3d11',
                          'nvapi-power=auto') {
     if ($mpvConf -notmatch [regex]::Escape($required)) {
-        throw "Required zero-copy setting missing from mpv.conf: $required"
+        throw "Required setting missing from mpv.conf: $required"
     }
 }
 Write-Host "  OK: mpv.conf contains automatic NVIDIA CUDA / AMD D3D11VA defaults; executable-directory scripts are auto-loaded"

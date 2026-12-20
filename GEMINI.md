@@ -180,7 +180,24 @@ When working on decoder tasks and audit items:
 - All player distribution files must be placed inside this `MPV-AC4-nvJPEG2000-Windows-x64/` folder.
 - The player distribution must be clean: no unapproved user scripts (`.lua`) or temporary files. The reviewed first-party `scripts/jpeg2000_autotune.lua` is included in the executable-directory `scripts/` folder, which mpv auto-loads.
 - Placeholders for user storage MUST be included as empty directories: `fonts/`, `script-opts/`, and `shaders/`. The root `scripts/` directory is retained and contains only the reviewed JPEG 2000 autotuner; `mpv/` contains the portable configuration.
-- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`; `mpv.conf` must contain the tested automatic NVIDIA/AMD D3D11 profile. The executable-directory `scripts/` folder is loaded automatically; do not add a second explicit `script=` entry for the bundled autotuner.
+- Inside `mpv/`, empty placeholder files MUST be created: `fonts.conf` and `input.conf`. The generated `mpv.conf` must contain these active settings exactly once:
+  ```ini
+  vd=jpeg2000_nvjpeg
+  hwdec=nvdec,d3d11va
+  hwdec-codecs=all
+  vo=gpu-next
+  gpu-api=d3d11
+  gpu-context=d3d11
+  nvapi-power=auto
+  ```
+  `vd=jpeg2000_nvjpeg` selects the custom JPEG 2000 decoder first; mpv retains its regular JPEG 2000 decoder as fallback when the custom decoder is unavailable. `jp2_yuv_hint` controls color interpretation for raw three-component JPEG 2000 streams without explicit JP2 color metadata: `auto` honors explicit metadata and Cinema XYZ classification, defaults ambiguous full-resolution components to RGB, and keeps subsampled components as YUV; `container` uses a recognized container YUV matrix for a known raw YCbCr stream; `rgb` forces RGB when explicit JP2 color metadata is absent. Its mpv spelling is `vd-lavc-o=jp2_yuv_hint=<auto|container|rgb>`. Keep it commented in the global `mpv.conf`: mpv forwards `vd-lavc-o` to every FFmpeg decoder, while `jp2_yuv_hint` is specific to the JPEG 2000 decoder. Set `--vd-lavc-o=jp2_yuv_hint=container` for a known YCbCr stream when the container matrix should guide interpretation; `auto` is already the default.
+  `hwdec=nvdec,d3d11va` tries NVIDIA NVDEC first and then D3D11VA; `hwdec-codecs=all` permits mpv to use hardware decoding for every codec supported by the selected backend. `vo=gpu-next`, `gpu-api=d3d11`, and `gpu-context=d3d11` select mpv's GPU renderer with the D3D11 backend and context. `nvapi-power=auto` requests Adaptive power mode for other codecs and Prefer Maximum Performance for JPEG 2000, subject to NVIDIA driver/NVAPI availability; mpv may restart to activate a changed profile.
+  The global `mpv.conf` must also include the following commented option reference and description:
+  ```ini
+  # JPEG 2000 raw 3-component color hint: auto, container, or rgb.
+  # vd-lavc-o=jp2_yuv_hint=auto
+  ```
+  The executable-directory `scripts/` folder is loaded automatically; do not add a second explicit `script=` entry for the bundled autotuner.
 - The folder `portable_config/` MUST NOT be created or included; `mpv/` is used instead.
 - Check and update `yt-dlp.exe` to the latest available upstream version (`yt-dlp -U`) before packaging. The packager attempts this only if the executable exists and may continue when the update fails; verify the version separately when current upstream is required.
 - Temporary build or decoder directories like `DECODIR` must never be included.
@@ -313,7 +330,7 @@ When working on decoder tasks and audit items:
 
 ## 11. Release Archive Configuration and DLL Policy
 - The clean archive config is generated inline by `agent/make_release_zip.ps1`; `R:\MPV PLAYER AC-4` is automatically synchronized with that clean payload whenever `make_release_zip.ps1` runs.
-- Archive `mpv/mpv.conf` must contain: `vd=jpeg2000_nvjpeg`, `hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`). mpv automatically loads the reviewed `scripts/jpeg2000_autotune.lua` from the executable-directory `scripts/` folder; adding an explicit `script=` entry would load it twice. mpv's normal decoder list keeps the regular `jpeg2000` decoder as the fallback when nvJPEG2000 is unavailable.
+- Archive `mpv/mpv.conf` must contain the active settings `vd=jpeg2000_nvjpeg`, `hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11`, and `nvapi-power=auto` (compiled mpv default without a config remains `off`). It must also document `vd-lavc-o=jp2_yuv_hint=auto` as a commented option; keep it commented because mpv forwards `vd-lavc-o` to every FFmpeg decoder. `jp2_yuv_hint` values are `auto` (the decoder default), `container` (use a recognized container YUV matrix for ambiguous raw YCbCr), and `rgb` (force RGB in the absence of explicit JP2 color metadata). mpv automatically loads the reviewed `scripts/jpeg2000_autotune.lua` from the executable-directory `scripts/` folder; adding an explicit `script=` entry would load it twice. mpv's normal decoder list keeps the regular `jpeg2000` decoder as the fallback when nvJPEG2000 is unavailable.
 - Required MinGW/runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`, `libz-1.dll`, etc., resolved by `objdump.exe` in `make_release_zip.ps1`) must stay bundled for clean Windows machines.
 - Packaging validation must verify: only the reviewed `scripts/jpeg2000_autotune.lua` is present, `libvvdec.dll` is present, empty config placeholders are preserved, required `mpv.conf` keys are present, and every imported MinGW/FFmpeg/runtime DLL is present in the staged archive. A missing import such as `libiconv-3.dll` must fail packaging rather than be masked by copying the incompatible `libiconv-2.dll`.
 - The bundled autotuner normally saves its cache as `MPV PLAYER AC-4/mpv/jpeg2000-thread-cache.json`, derived from the location of `scripts/jpeg2000_autotune.lua` independently of the active mpv config directory and working directory. When the script location cannot be resolved it falls back to the executable directory and then the working directory. Cache creation also depends on the tuning outcome and a successful filesystem write. The cache is excluded from release archives.

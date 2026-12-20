@@ -112,6 +112,14 @@ try {
             throw "ZIP configuration is missing required setting: $setting"
         }
     }
+    foreach ($optionNote in @(
+        '# Color hint for raw JPEG 2000 without JP2 color metadata: auto, container, or rgb.',
+        '# Keep this off globally; vd-lavc-o is forwarded to every FFmpeg decoder.',
+        '# vd-lavc-o=jp2_yuv_hint=auto')) {
+        if ($config -notmatch [regex]::Escape($optionNote)) {
+            throw "ZIP configuration is missing the JPEG 2000 color option note: $optionNote"
+        }
+    }
     if (@($activeSettings | Where-Object { $_ -cnotin $requiredSettings }).Count -gt 0) {
         throw 'ZIP configuration contains unexpected settings.'
     }

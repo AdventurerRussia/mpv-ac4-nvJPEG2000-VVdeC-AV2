@@ -19,6 +19,9 @@ BINARIES = (
     'swscale-10.dll', 'libvvdec.dll', 'nvjpeg2k_0.dll', 'yt-dlp.exe',
 )
 CONFIG = b'''vd=jpeg2000_nvjpeg
+# Color hint for raw JPEG 2000 without JP2 color metadata: auto, container, or rgb.
+# Keep this off globally; vd-lavc-o is forwarded to every FFmpeg decoder.
+# vd-lavc-o=jp2_yuv_hint=auto
 hwdec=nvdec,d3d11va
 hwdec-codecs=all
 vo=gpu-next
