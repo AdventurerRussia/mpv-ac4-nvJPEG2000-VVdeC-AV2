@@ -394,4 +394,63 @@ static inline int nvjpeg2k_pack_ya_data(uint8_t *dst, int dst_stride,
     return 0;
 }
 
+#if defined(NVJPEG2K_PACK_X86_SIMD)
+static NVJPEG2K_PACK_TARGET_AVX2 void
+nvjpeg2k_copy_row_nt_avx2(uint8_t *dst, const uint8_t *src, size_t nbytes)
+{
+    size_t off = 0;
+    size_t align_mis = (uintptr_t)dst & 31u;
+
+    if (align_mis) {
+        size_t head = 32u - align_mis;
+        if (head > nbytes)
+            head = nbytes;
+        memcpy(dst, src, head);
+        off = head;
+    }
+
+    for (; off + 128u <= nbytes; off += 128u) {
+        __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + off));
+        __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + off + 32u));
+        __m256i v2 = _mm256_loadu_si256((const __m256i *)(src + off + 64u));
+        __m256i v3 = _mm256_loadu_si256((const __m256i *)(src + off + 96u));
+        _mm256_stream_si256((__m256i *)(dst + off), v0);
+        _mm256_stream_si256((__m256i *)(dst + off + 32u), v1);
+        _mm256_stream_si256((__m256i *)(dst + off + 64u), v2);
+        _mm256_stream_si256((__m256i *)(dst + off + 96u), v3);
+    }
+    for (; off + 32u <= nbytes; off += 32u) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)(src + off));
+        _mm256_stream_si256((__m256i *)(dst + off), v);
+    }
+    if (off < nbytes)
+        memcpy(dst + off, src + off, nbytes - off);
+}
+#endif
+
+static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
+                                          const uint8_t *src, ptrdiff_t src_stride,
+                                          size_t row_bytes, uint32_t height,
+                                          int cpu_flags)
+{
+#if defined(NVJPEG2K_PACK_X86_SIMD) && !defined(NVJPEG2K_PACK_FORCE_SCALAR)
+    if ((cpu_flags & AV_CPU_FLAG_AVX2) && row_bytes >= 128u) {
+        for (uint32_t y = 0; y < height; y++) {
+            nvjpeg2k_copy_row_nt_avx2(dst + (ptrdiff_t)y * dst_stride,
+                                      src + (ptrdiff_t)y * src_stride,
+                                      row_bytes);
+        }
+        _mm_sfence();
+        return;
+    }
+#else
+    (void)cpu_flags;
+#endif
+    for (uint32_t y = 0; y < height; y++) {
+        memcpy(dst + (ptrdiff_t)y * dst_stride,
+               src + (ptrdiff_t)y * src_stride,
+               row_bytes);
+    }
+}
+
 #endif

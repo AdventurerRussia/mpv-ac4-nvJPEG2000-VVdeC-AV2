@@ -173,10 +173,14 @@ $objdump = Join-Path $RUNTIME_DIR 'objdump.exe'
 if (-not (Test-Path $objdump)) {
     $objdump = 'R:\msys64\ucrt64\bin\objdump.exe'
 }
+if (-not (Test-Path -LiteralPath $objdump -PathType Leaf)) {
+    throw 'objdump.exe is required to resolve staged runtime imports.'
+}
 if (Test-Path $objdump) {
     $pending = [Collections.Generic.Queue[string]]::new()
     $missingRuntime = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    Get-ChildItem "$STAGE_DIR\$INNER_DIR" -File -Include '*.exe', '*.dll' |
+    Get-ChildItem -LiteralPath "$STAGE_DIR\$INNER_DIR" -File -Force |
+        Where-Object { $_.Extension -in @('.exe', '.dll') } |
         ForEach-Object { $pending.Enqueue($_.FullName) }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     while ($pending.Count -gt 0) {
@@ -185,8 +189,11 @@ if (Test-Path $objdump) {
         $imports = & $objdump -p $file 2>$null |
             Select-String 'DLL Name:\s+(.+)$' |
             ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect staged PE imports: $file (objdump exit $LASTEXITCODE)."
+        }
         foreach ($import in $imports) {
-            if ($import -match '^(api-ms-|KERNEL32|USER32|GDI32|ADVAPI32|SHELL32|OLE32|OLEAUT32|IMM32|VERSION|WINMM|AVRT|DWMAPI|SHCORE|OPENGL32|CRYPT32|BCRYPT|IPHLPAPI|SECUR32|WLDAP32|WS2_32|SHLWAPI|XMLLITE|NTDLL|COMBASE)') { continue }
+            if ($import -match '^(api-ms-|KERNEL32|USER32|GDI32|ADVAPI32|SHELL32|OLE32|OLEAUT32|IMM32|VERSION|WINMM|AVRT|AVICAP32|DWMAPI|SHCORE|OPENGL32|CRYPT32|BCRYPT|IPHLPAPI|SECUR32|WLDAP32|WS2_32|SHLWAPI|XMLLITE|NTDLL|COMBASE)') { continue }
             $inStage = Join-Path "$STAGE_DIR\$INNER_DIR" $import
             if (Test-Path $inStage) { continue }
             $source = @(

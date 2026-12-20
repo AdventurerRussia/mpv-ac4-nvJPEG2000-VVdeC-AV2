@@ -28,13 +28,14 @@ def main():
         archive.write_bytes(b'isolated fixture')
         (tools / 'git.cmd').write_text(
             '@echo off\r\n'
-            'if "%5"=="branch" (echo main&exit /b 0)\r\n'
-            'if "%5"=="status" exit /b 0\r\n'
-            f'if "%5"=="rev-parse" (echo {HEAD}&exit /b 0)\r\n'
-            'if "%5"=="ls-remote" goto remote\r\n'
+            'set "args=%*"\r\n'
+            'echo %args% | findstr /c:" branch " >nul && (echo main&exit /b 0)\r\n'
+            'echo %args% | findstr /c:" status " >nul && exit /b 0\r\n'
+            f'echo %args% | findstr /c:" rev-parse " >nul && (echo {HEAD}&exit /b 0)\r\n'
+            'echo %args% | findstr /c:" ls-remote " >nul && goto remote\r\n'
             'echo Unexpected fixture Git command 1>&2\r\nexit /b 1\r\n'
             ':remote\r\n'
-            f'if "%6"=="--tags" (echo {OTHER} refs/tags/v3.1.1&exit /b 0)\r\n'
+            f'echo %args% | findstr /c:"--tags" >nul && (echo {OTHER} refs/tags/v3.1.1&exit /b 0)\r\n'
             f'echo {HEAD} refs/heads/main\r\nexit /b 0\r\n', encoding='ascii')
         env = os.environ.copy()
         env['PATH'] = str(tools) + os.pathsep + env['PATH']

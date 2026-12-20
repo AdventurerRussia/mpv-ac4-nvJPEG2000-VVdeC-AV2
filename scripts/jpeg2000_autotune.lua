@@ -502,9 +502,9 @@ end
 
 local function report_probe_transfer_text()
     if report_state.zero_copy == "confirmed" then
-        return "0 DtoH / 0 CPU pack"
+        return "no DtoH / CPU pack transfers reported"
     elseif report_state.zero_copy == "cached-confirmed" then
-        return "cached: 0 DtoH / 0 CPU pack"
+        return "cached: no transfers reported"
     elseif report_state.zero_copy == "cached-not-confirmed" then
         return "cached; previous probe saw transfers"
     elseif report_state.zero_copy == "not-confirmed" then
@@ -905,6 +905,10 @@ end
 
 local function capture_power_profile_log(event)
     local text = tostring(event.text or "")
+    if not text:find("NVAPI power profile", 1, true)
+        and not text:find("NVAPI restart request failed", 1, true) then
+        return
+    end
     if text:find("NVAPI restart request failed", 1, true)
         or (text:find("NVAPI power profile", 1, true)
             and (text:find("failed", 1, true) or text:find("unavailable", 1, true))) then
@@ -1113,14 +1117,14 @@ local function start_gpu_monitor()
     report_state.telemetry = gpu_monitor
     sample_gpu_telemetry()
     gpu_monitor.timer = mp.add_periodic_timer(1.0, function()
-        if report_state.visible and report_state.mode == "running" then
+        if report_state.mode == "running" then
             sample_gpu_telemetry()
         end
     end)
 end
 
 local function stop_gpu_monitor(sample_final)
-    if sample_final then
+    if sample_final and gpu_monitor.timer then
         sample_gpu_telemetry()
     end
     stop_timer(gpu_monitor.timer)
@@ -1132,8 +1136,10 @@ local function restore_override()
         return
     end
     local old_value = applied_override.previous
+    local applied_override_value = applied_override.value
     applied_override = nil
-    if old_value then
+    -- Preserve an explicit change made while this file was playing.
+    if old_value and mp.get_property_number("hwdec-threads") == applied_override_value then
         local ok, error_string = mp.set_property_number("hwdec-threads", old_value)
         if not ok then
             msg.warn("jpeg2000-autotune: could not restore hwdec-threads: " .. tostring(error_string))
@@ -1292,20 +1298,41 @@ local function save_cache(path, data)
         msg.warn("jpeg2000-autotune: could not write temporary cache " .. temporary)
         return false
     end
-    file:write(encoded)
-    file:close()
+    local written = file:write(encoded)
+    local closed = file:close()
+    if not written or not closed then
+        os.remove(temporary)
+        msg.warn("jpeg2000-autotune: could not finish writing temporary cache " .. temporary)
+        return false
+    end
 
     -- Windows rename does not replace an existing file. Keep a backup while
     -- replacing the cache and restore it if the final rename fails.
     local backup = path .. ".bak"
-    os.remove(backup)
-    os.rename(path, backup)
+    if is_file(path) then
+        if read_cache_file(backup) and not read_cache_file(path) then
+            -- The main file is corrupt and the backup is the only good copy.
+            if not os.remove(path) then
+                os.remove(temporary)
+                return false
+            end
+        else
+            os.remove(backup)
+            if not os.rename(path, backup) then
+                os.remove(temporary)
+                msg.warn("jpeg2000-autotune: could not back up cache " .. path)
+                return false
+            end
+        end
+    end
     local ok = os.rename(temporary, path)
     if ok then
         os.remove(backup)
         return true
     end
-    os.rename(backup, path)
+    if is_file(backup) then
+        os.rename(backup, path)
+    end
     os.remove(temporary)
     msg.warn("jpeg2000-autotune: could not replace cache " .. path)
     return false
@@ -1453,8 +1480,11 @@ local function parse_stream(stdout)
         return nil
     end
     local stream = parsed.streams[1]
+    if type(stream) ~= "table" or type(stream.codec_name) ~= "string" or stream.codec_name == "" then
+        return nil
+    end
     if stream.codec_name ~= "jpeg2000" then
-        return nil, "codec is " .. tostring(stream.codec_name or "unknown")
+        return nil, "codec is " .. stream.codec_name
     end
     stream.width = tonumber(stream.width)
     stream.height = tonumber(stream.height)
@@ -1483,7 +1513,7 @@ local function parsed_transfer_counters(stderr)
 end
 
 local function update_zero_copy_report(stderr)
-    if not report_state.visible or not has_gpu_evidence(stderr) then
+    if not has_gpu_evidence(stderr) then
         return
     end
     report_state.marker_seen = true
@@ -1885,7 +1915,7 @@ local function start_autotune(hook, my_session, path)
         "-select_streams", "v:0",
         "-show_entries", "stream=codec_name,width,height,pix_fmt,bits_per_raw_sample",
         "-of", "json",
-        path,
+        "-i", path,
     }
 
     local function tune_stream(stream)
@@ -1955,8 +1985,10 @@ local function start_autotune(hook, my_session, path)
 
         local stream, parse_error = parse_stream(result.stdout)
         if not stream then
-            stream_cache[metadata_key] = false
             if parse_error then
+                -- Cache only a definite non-JPEG 2000 codec. Invalid or
+                -- incomplete ffprobe output can recover on the next load.
+                stream_cache[metadata_key] = false
                 msg.debug("jpeg2000-autotune: skipping file: " .. parse_error)
             end
             finish_hook(hook, my_session)
@@ -1968,7 +2000,7 @@ local function start_autotune(hook, my_session, path)
 end
 
 local function update_renderer_status()
-    if not report_state.visible then
+    if report_state.path == "" then
         return
     end
 

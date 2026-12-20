@@ -95,6 +95,7 @@ typedef struct NVJPEG2KStreamSignature {
 typedef struct NVJPEG2KThreadState {
     /* State that affects future frames must survive per-worker context copies. */
     AVMutex mutex;
+    AVMutex dtoh_mutex;
     NVJPEG2KStreamSignature unsupported_sig;
     int has_unsupported_sig;
     int force_sw;
@@ -124,6 +125,7 @@ typedef struct NVJPEG2KContext {
     CUdevice              cuda_dev;
     CUcontext             cuda_ctx;
     CUstream              cuda_stream;
+    CUevent               sync_event;
     int                   owns_cuda_ctx;
     int                   hw_mode;
     int                   hw_pool_size;
@@ -603,6 +605,7 @@ static void nvjpeg2k_thread_state_free(void *opaque, uint8_t *data)
     NVJPEG2KThreadState *state = (NVJPEG2KThreadState *)data;
     (void)opaque;
     ff_mutex_destroy(&state->mutex);
+    ff_mutex_destroy(&state->dtoh_mutex);
     av_free(state);
 }
 
@@ -616,12 +619,18 @@ static int nvjpeg2k_thread_state_init(NVJPEG2KContext *ctx)
         av_free(state);
         return AVERROR_EXTERNAL;
     }
+    if (ff_mutex_init(&state->dtoh_mutex, NULL)) {
+        ff_mutex_destroy(&state->mutex);
+        av_free(state);
+        return AVERROR_EXTERNAL;
+    }
     atomic_init(&state->decode_gate, 0);
     atomic_init(&state->system_memory_output, 0);
     ctx->thread_state_ref = av_buffer_create((uint8_t *)state, sizeof(*state),
                                              nvjpeg2k_thread_state_free, NULL, 0);
     if (!ctx->thread_state_ref) {
         ff_mutex_destroy(&state->mutex);
+        ff_mutex_destroy(&state->dtoh_mutex);
         av_free(state);
         return AVERROR(ENOMEM);
     }
@@ -2392,19 +2401,74 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
     return 0;
 }
 
+static size_t nvjpeg2k_round_alloc_size(size_t size)
+{
+    size_t align;
+    if (!size)
+        return 0;
+    align = size >= 65536u ? 65536u : 4096u;
+    if (size > SIZE_MAX - (align - 1u))
+        return size;
+    return (size + (align - 1u)) & ~(align - 1u);
+}
+
+static int nv_cache_take_best_fit(NVJPEG2KCachedBlock *cache, int *count,
+                                  size_t size, void **ptr)
+{
+    int best = -1;
+    size_t best_size = 0;
+
+    for (int i = 0; i < *count; i++) {
+        size_t bsz = cache[i].size;
+        if (bsz >= size && bsz / 2 <= size) {
+            if (best < 0 || bsz < best_size) {
+                best = i;
+                best_size = bsz;
+            }
+        }
+    }
+    if (best < 0)
+        return 0;
+    *ptr = cache[best].ptr;
+    cache[best] = cache[--(*count)];
+    return 1;
+}
+
+static void *nv_cache_put_evict_smallest(NVJPEG2KCachedBlock *cache, int *count,
+                                         void *ptr, size_t size)
+{
+    int min_idx = 0;
+    size_t min_size;
+
+    if (*count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        cache[(*count)++] = (NVJPEG2KCachedBlock){ ptr, size };
+        return NULL;
+    }
+    min_size = cache[0].size;
+    for (int i = 1; i < NVJPEG2K_ALLOC_CACHE_SLOTS; i++) {
+        if (cache[i].size < min_size) {
+            min_size = cache[i].size;
+            min_idx = i;
+        }
+    }
+    if (size > min_size) {
+        void *evicted = cache[min_idx].ptr;
+        cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, size };
+        return evicted;
+    }
+    return ptr;
+}
+
 static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
     CUdeviceptr dptr = 0;
+    size_t alloc_size;
     (void)stream;
-    for (int i = 0; i < ctx->dev_cache_count; i++) {
-        if (ctx->dev_cache[i].size >= size && ctx->dev_cache[i].size / 2 <= size) {
-            *ptr = ctx->dev_cache[i].ptr;
-            ctx->dev_cache[i] = ctx->dev_cache[--ctx->dev_cache_count];
-            return 0;
-        }
-    }
-    if (!ctx->fn.MemAlloc || ctx->fn.MemAlloc(&dptr, size) != CUDA_SUCCESS)
+    if (nv_cache_take_best_fit(ctx->dev_cache, &ctx->dev_cache_count, size, ptr))
+        return 0;
+    alloc_size = nvjpeg2k_round_alloc_size(size);
+    if (!ctx->fn.MemAlloc || ctx->fn.MemAlloc(&dptr, alloc_size) != CUDA_SUCCESS)
         return -1;
     *ptr = (void *)(uintptr_t)dptr;
     return 0;
@@ -2413,30 +2477,26 @@ static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
 static int nv_dev_free(void *opaque, void *ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
+    void *to_free;
     (void)stream;
     if (!ptr)
         return 0;
-    if (ctx->dev_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
-        ctx->dev_cache[ctx->dev_cache_count++] = (NVJPEG2KCachedBlock){ ptr, size };
-        return 0;
-    }
-    if (ctx->fn.MemFree)
-        ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr);
+    to_free = nv_cache_put_evict_smallest(ctx->dev_cache, &ctx->dev_cache_count,
+                                          ptr, nvjpeg2k_round_alloc_size(size));
+    if (to_free && ctx->fn.MemFree)
+        ctx->fn.MemFree((CUdeviceptr)(uintptr_t)to_free);
     return 0;
 }
 
 static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
+    size_t alloc_size;
     (void)stream;
-    for (int i = 0; i < ctx->pinned_cache_count; i++) {
-        if (ctx->pinned_cache[i].size >= size && ctx->pinned_cache[i].size / 2 <= size) {
-            *ptr = ctx->pinned_cache[i].ptr;
-            ctx->pinned_cache[i] = ctx->pinned_cache[--ctx->pinned_cache_count];
-            return 0;
-        }
-    }
-    if (!ctx->fn.MemAllocHost || ctx->fn.MemAllocHost(ptr, size) != CUDA_SUCCESS)
+    if (nv_cache_take_best_fit(ctx->pinned_cache, &ctx->pinned_cache_count, size, ptr))
+        return 0;
+    alloc_size = nvjpeg2k_round_alloc_size(size);
+    if (!ctx->fn.MemAllocHost || ctx->fn.MemAllocHost(ptr, alloc_size) != CUDA_SUCCESS)
         return -1;
     return 0;
 }
@@ -2444,15 +2504,14 @@ static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)
 static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
+    void *to_free;
     (void)stream;
     if (!ptr)
         return 0;
-    if (ctx->pinned_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
-        ctx->pinned_cache[ctx->pinned_cache_count++] = (NVJPEG2KCachedBlock){ ptr, size };
-        return 0;
-    }
-    if (ctx->fn.MemFreeHost)
-        ctx->fn.MemFreeHost(ptr);
+    to_free = nv_cache_put_evict_smallest(ctx->pinned_cache, &ctx->pinned_cache_count,
+                                          ptr, nvjpeg2k_round_alloc_size(size));
+    if (to_free && ctx->fn.MemFreeHost)
+        ctx->fn.MemFreeHost(to_free);
     return 0;
 }
 
@@ -2504,6 +2563,8 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", DeviceGet, "cuDeviceGet");
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", PrimaryCtxRetain, "cuDevicePrimaryCtxRetain");
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", PrimaryCtxRelease, "cuDevicePrimaryCtxRelease_v2");
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
+             "cuDevicePrimaryCtxSetFlags_v2", (void **)&ctx->fn.PrimaryCtxSetFlags);
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", CtxGetCurrent, "cuCtxGetCurrent");
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", CtxSetCurrent, "cuCtxSetCurrent");
     LOAD_SYM(ctx->nvcuda_dll, "nvcuda.dll", MemAlloc, "cuMemAlloc_v2");
@@ -2519,6 +2580,14 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
              "cuStreamDestroy_v2", (void **)&ctx->fn.StreamDestroyCU);
     load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
              "cuStreamSynchronize", (void **)&ctx->fn.StreamSynchronize);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
+             "cuEventCreate", (void **)&ctx->fn.EventCreate);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
+             "cuEventDestroy_v2", (void **)&ctx->fn.EventDestroy);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
+             "cuEventRecord", (void **)&ctx->fn.EventRecord);
+    load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll",
+             "cuEventSynchronize", (void **)&ctx->fn.EventSynchronize);
     load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleLoadData", (void **)&ctx->fn.ModuleLoadData);
     load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleGetFunction", (void **)&ctx->fn.ModuleGetFunction);
     load_sym(avctx, ctx->nvcuda_dll, "nvcuda.dll", "cuModuleUnload", (void **)&ctx->fn.ModuleUnload);
@@ -2580,6 +2649,8 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     }
 #endif
     if (!ctx->cuda_ctx) {
+        if (ctx->fn.PrimaryCtxSetFlags)
+            ctx->fn.PrimaryCtxSetFlags(ctx->cuda_dev, CU_CTX_SCHED_BLOCKING_SYNC);
         cr = ctx->fn.PrimaryCtxRetain(&ctx->cuda_ctx, ctx->cuda_dev);
         if (cr != CUDA_SUCCESS || !ctx->cuda_ctx) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuDevicePrimaryCtxRetain failed (%d)\n", (int)cr);
@@ -2637,6 +2708,13 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
                    "nvjpeg2k: cuStreamCreate failed (%d), using default stream\n", (int)cr);
             ctx->cuda_stream = NULL;
         }
+    }
+    if (ctx->cuda_stream && ctx->fn.EventCreate && ctx->fn.EventDestroy &&
+        ctx->fn.EventRecord && ctx->fn.EventSynchronize) {
+        cr = ctx->fn.EventCreate(&ctx->sync_event,
+                                 CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING);
+        if (cr != CUDA_SUCCESS)
+            ctx->sync_event = NULL;
     }
     cuda_leave(ctx, saved, switched);
     av_log(avctx, AV_LOG_INFO,
@@ -3130,28 +3208,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                   comp_info[0].component_height);
         if (ret < 0)
             goto done;
-        size_t total = ctx->sysmem_packed_pitch * comp_info[0].component_height;
-        cr = ctx->fn.MemcpyDtoHAsync(ctx->sysmem_packed_host, ctx->sysmem_packed_dev,
-                                     total, ctx->cuda_stream);
-        if (cr != CUDA_SUCCESS) {
-            av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuMemcpyDtoHAsync failed (%d)\n", (int)cr);
-            ret = AVERROR_EXTERNAL;
-            goto done;
-        }
-        ctx->dtoh_calls++;
-        ctx->dtoh_bytes += total;
-    } else if (!use_hw) {
-        for (uint32_t c = 0; c < ncomp; c++) {
-            size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
-            cr = ctx->fn.MemcpyDtoHAsync(ctx->host_buf[c], ctx->dev_buf[c], total, ctx->cuda_stream);
-            if (cr != CUDA_SUCCESS) {
-                av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuMemcpyDtoHAsync failed (%d)\n", (int)cr);
-                ret = AVERROR_EXTERNAL;
-                goto done;
-            }
-            ctx->dtoh_calls++;
-            ctx->dtoh_bytes += total;
-        }
     }
     if (use_hw) {
         ret = ff_decode_frame_props(avctx, frame);
@@ -3161,7 +3217,18 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         }
         set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
     }
-    if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
+    if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
+        ctx->fn.EventSynchronize) {
+        cr = ctx->fn.EventRecord(ctx->sync_event, ctx->cuda_stream);
+        if (cr == CUDA_SUCCESS)
+            cr = ctx->fn.EventSynchronize(ctx->sync_event);
+        if (cr != CUDA_SUCCESS) {
+            av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuEventSynchronize failed (%d)\n", (int)cr);
+            nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
+            ret = AVERROR_EXTERNAL;
+            goto done;
+        }
+    } else if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
         cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
         if (cr != CUDA_SUCCESS) {
             av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: cuStreamSynchronize failed (%d)\n", (int)cr);
@@ -3184,14 +3251,76 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
 
     if (!use_hw) {
         if (sysmem_gpu_xyz12) {
-            av_image_copy_plane(frame->data[0], frame->linesize[0],
-                                (const uint8_t *)ctx->sysmem_packed_host,
-                                (int)ctx->sysmem_packed_pitch,
-                                (int)comp_info[0].component_width * 6,
-                                (int)comp_info[0].component_height);
+            size_t total = ctx->sysmem_packed_pitch * comp_info[0].component_height;
+            NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
+            if (tstate)
+                ff_mutex_lock(&tstate->dtoh_mutex);
+            cr = ctx->fn.MemcpyDtoHAsync(ctx->sysmem_packed_host, ctx->sysmem_packed_dev,
+                                         total, ctx->cuda_stream);
+            if (cr == CUDA_SUCCESS) {
+                if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
+                    ctx->fn.EventSynchronize) {
+                    cr = ctx->fn.EventRecord(ctx->sync_event, ctx->cuda_stream);
+                    if (cr == CUDA_SUCCESS)
+                        cr = ctx->fn.EventSynchronize(ctx->sync_event);
+                } else if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
+                    cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
+                } else {
+                    cr = ctx->fn.CtxSynchronize();
+                }
+            }
+            if (tstate)
+                ff_mutex_unlock(&tstate->dtoh_mutex);
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: deferred XYZ12 DtoH failed (%d)\n", (int)cr);
+                nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
+                ret = AVERROR_EXTERNAL;
+                goto done;
+            }
+            ctx->dtoh_calls++;
+            ctx->dtoh_bytes += total;
+            nvjpeg2k_copy_plane_nt(frame->data[0], frame->linesize[0],
+                                   (const uint8_t *)ctx->sysmem_packed_host,
+                                   (ptrdiff_t)ctx->sysmem_packed_pitch,
+                                   (size_t)comp_info[0].component_width * 6u,
+                                   comp_info[0].component_height,
+                                   av_get_cpu_flags());
             set_dcp_color_metadata(frame);
             ret = 0;
         } else {
+            NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
+            if (tstate)
+                ff_mutex_lock(&tstate->dtoh_mutex);
+            cr = CUDA_SUCCESS;
+            for (uint32_t c = 0; c < ncomp; c++) {
+                size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
+                cr = ctx->fn.MemcpyDtoHAsync(ctx->host_buf[c], ctx->dev_buf[c],
+                                             total, ctx->cuda_stream);
+                if (cr != CUDA_SUCCESS)
+                    break;
+                ctx->dtoh_calls++;
+                ctx->dtoh_bytes += total;
+            }
+            if (cr == CUDA_SUCCESS) {
+                if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
+                    ctx->fn.EventSynchronize) {
+                    cr = ctx->fn.EventRecord(ctx->sync_event, ctx->cuda_stream);
+                    if (cr == CUDA_SUCCESS)
+                        cr = ctx->fn.EventSynchronize(ctx->sync_event);
+                } else if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
+                    cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
+                } else {
+                    cr = ctx->fn.CtxSynchronize();
+                }
+            }
+            if (tstate)
+                ff_mutex_unlock(&tstate->dtoh_mutex);
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: deferred planar DtoH failed (%d)\n", (int)cr);
+                nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
+                ret = AVERROR_EXTERNAL;
+                goto done;
+            }
             ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
                              comp_info, bpp, col, jp2_cs);
         }
@@ -3358,6 +3487,12 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
             ctx->fn.ModuleUnload(ctx->xyz12_pack_module);
         if (ctx->ya_pack_module && ctx->fn.ModuleUnload)
             ctx->fn.ModuleUnload(ctx->ya_pack_module);
+        if (ctx->sync_event && ctx->fn.EventDestroy) {
+            CUresult cr = ctx->fn.EventDestroy(ctx->sync_event);
+            if (cr != CUDA_SUCCESS)
+                av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: cuEventDestroy failed (%d)\n", (int)cr);
+            ctx->sync_event = NULL;
+        }
         if (ctx->cuda_stream && ctx->fn.StreamDestroyCU) {
             CUresult cr = ctx->fn.StreamDestroyCU(ctx->cuda_stream);
             if (cr != CUDA_SUCCESS)
@@ -3398,20 +3533,17 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
          * final stream synchronization failed. Keep its DLLs loaded so any
          * in-flight work cannot branch into unloaded NVIDIA code. */
         retain_cuda_dlls = ctx->handle || ctx->decode_state || ctx->jpeg_stream ||
-                           ctx->cuda_stream || ctx->pack_module || ctx->xyz12_pack_module ||
-                           ctx->ya_pack_module;
+                           ctx->cuda_stream || ctx->sync_event || ctx->pack_module ||
+                           ctx->xyz12_pack_module || ctx->ya_pack_module;
         for (int i = 0; i < MAX_COMPONENTS; i++)
             retain_cuda_dlls |= !!ctx->dev_buf[i];
         if (retain_cuda_dlls)
             av_log(avctx, AV_LOG_WARNING,
                    "nvjpeg2k: retaining CUDA resources and DLL references until process teardown\n");
-        for (int i = 0; i < MAX_COMPONENTS; i++) {
-            if (ctx->host_buf[i] && ctx->fn.MemFreeHost) {
-                ctx->fn.MemFreeHost(ctx->host_buf[i]);
-                ctx->host_buf[i] = NULL;
-                ctx->host_buf_size[i] = 0;
-            }
-        }
+        /* A DtoH copy may still reference host_buf when synchronization has
+         * failed. Retain pinned destinations along with device buffers and
+         * the decoder state; releasing them would assume completion that has
+         * not been established. */
     }
 
     /* Restore prior context only if we switched away from a different context */

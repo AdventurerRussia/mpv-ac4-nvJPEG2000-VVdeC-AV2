@@ -14,6 +14,7 @@ typedef struct NVJPEG2KTestContextPrefix {
 
 static PFN_cuMemcpyDtoHAsync_v2 real_dtoh;
 static PFN_cuStreamSynchronize real_stream_sync;
+static PFN_cuEventSynchronize real_event_sync;
 static PFN_cuCtxSynchronize real_ctx_sync;
 static PFN_nvjpeg2kDecode real_decode;
 static PFN_nvjpeg2kDecodeStateDestroy real_state_destroy;
@@ -30,6 +31,19 @@ static CUresult fail_first_dtoh(void *dst, CUdeviceptr src, size_t size,
     if (!injected_dtoh_error++)
         return 1; /* CUDA_ERROR_INVALID_VALUE */
     return real_dtoh(dst, src, size, stream);
+}
+
+static CUresult count_event_sync(CUevent event)
+{
+    sync_calls++;
+    if (fail_next_sync && injected_dtoh_error) {
+        fail_next_sync = 0;
+        return 1; /* Inject a failed synchronization after async decode. */
+    }
+    CUresult ret = real_event_sync(event);
+    if (ret == CUDA_SUCCESS)
+        successful_sync_calls++;
+    return ret;
 }
 
 static CUresult count_stream_sync(CUstream stream)
@@ -100,6 +114,7 @@ int main(void)
 
     real_dtoh = private_ctx->fn.MemcpyDtoHAsync;
     real_stream_sync = private_ctx->fn.StreamSynchronize;
+    real_event_sync = private_ctx->fn.EventSynchronize;
     real_ctx_sync = private_ctx->fn.CtxSynchronize;
     real_decode = private_ctx->fn.Decode;
     real_state_destroy = private_ctx->fn.DecodeStateDestroy;
@@ -108,6 +123,8 @@ int main(void)
     private_ctx->fn.DecodeStateDestroy = check_state_destroy;
     if (real_stream_sync)
         private_ctx->fn.StreamSynchronize = count_stream_sync;
+    if (real_event_sync)
+        private_ctx->fn.EventSynchronize = count_event_sync;
     private_ctx->fn.CtxSynchronize = count_context_sync;
     fail_next_sync = 1;
 

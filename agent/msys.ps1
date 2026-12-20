@@ -37,10 +37,31 @@ $runtimeNames += (Get-ChildItem -LiteralPath $downlevelDir -Filter "api-ms-win-c
 $stagedRuntime = @()
 $exitCode = 1
 
+# A DLL staged by one wrapper must remain present until every command that
+# uses it has exited. Serialise separate wrappers for their whole lifetime.
+# A foreground nested wrapper inherits the owning process id and uses the
+# already-staged files; it must not wait on its ancestor's mutex or remove
+# the ancestor's files. Detached children must not outlive their wrapper.
+$runtimeMutex = $null
+$runtimeMutexHeld = $false
+$stageOwnerId = 0
+$nested = [int]::TryParse($env:MPV_AC4_MSYS_STAGE_OWNER, [ref]$stageOwnerId) -and
+    $stageOwnerId -gt 0 -and $null -ne (Get-Process -Id $stageOwnerId -ErrorAction SilentlyContinue)
 try {
+    if (-not $nested) {
+        $runtimeMutex = [Threading.Mutex]::new($false, 'Global\mpv-ac4-msys-runtime-stage')
+        try {
+            $runtimeMutexHeld = $runtimeMutex.WaitOne()
+        } catch [Threading.AbandonedMutexException] {
+            # The previous owner died; Windows grants this process the mutex.
+            $runtimeMutexHeld = $true
+        }
+        if (-not $runtimeMutexHeld) { throw 'Could not acquire the MSYS runtime staging lock' }
+        $env:MPV_AC4_MSYS_STAGE_OWNER = [string]$PID
+    }
     $toolDirectories = @($cc1Dir, $targetBin) |
         Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
-    if ($cc1Dir -and (Test-Path -LiteralPath (Join-Path $cc1Dir "cc1.exe") -PathType Leaf)) {
+    if (-not $nested -and $cc1Dir -and (Test-Path -LiteralPath (Join-Path $cc1Dir "cc1.exe") -PathType Leaf)) {
         foreach ($runtimeName in $runtimeNames) {
             $runtimeSource = if ($runtimeName -like "api-ms-win-crt*") {
                 Join-Path $downlevelDir $runtimeName
@@ -67,6 +88,8 @@ try {
     foreach ($runtimeTarget in $stagedRuntime) {
         Remove-Item -LiteralPath $runtimeTarget -Force -ErrorAction SilentlyContinue
     }
+    if ($runtimeMutexHeld) { $runtimeMutex.ReleaseMutex() }
+    if ($runtimeMutex) { $runtimeMutex.Dispose() }
 }
 
 exit $exitCode

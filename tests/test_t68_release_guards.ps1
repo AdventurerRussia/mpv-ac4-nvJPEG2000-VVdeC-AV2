@@ -7,6 +7,7 @@ $checks = @(
     @{ Path = (Join-Path $root 'tests\test_build_provenance.py'); Program = $python; Prefix = @() },
     @{ Path = (Join-Path $root 'tests\test_release_payload_guard.py'); Program = $python; Prefix = @() }
     @{ Path = (Join-Path $root 'tests\test_release_upload_guard.py'); Program = $python; Prefix = @() }
+    @{ Path = (Join-Path $root 'tests\test_release_stage_imports.ps1'); Program = $powershell; Prefix = @('-NoProfile','-ExecutionPolicy','Bypass','-File') }
 )
 foreach ($check in $checks) {
     if (-not (Test-Path -LiteralPath $check.Program -PathType Leaf) -or

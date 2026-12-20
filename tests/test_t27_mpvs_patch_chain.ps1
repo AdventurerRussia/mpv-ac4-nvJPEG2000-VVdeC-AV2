@@ -18,6 +18,7 @@ $expectedSourcePaths = @(
     'meson.build',
     'options/options.c',
     'options/options.h',
+    'player/main.c',
     'player/nvapi_pstate.c',
     'player/nvapi_pstate.h',
     'player/video.c',

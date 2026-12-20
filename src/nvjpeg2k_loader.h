@@ -177,16 +177,27 @@ typedef nvjpeg2kStatus_t (*PFN_nvjpeg2kStreamGetComponentNLTInfo)(
 typedef int   CUdevice;
 typedef void *CUcontext;
 typedef void *CUstream;
+typedef void *CUevent;
 #endif
 
 #ifndef CU_STREAM_NON_BLOCKING
 #define CU_STREAM_NON_BLOCKING 0x1
+#endif
+#ifndef CU_CTX_SCHED_BLOCKING_SYNC
+#define CU_CTX_SCHED_BLOCKING_SYNC 0x4
+#endif
+#ifndef CU_EVENT_BLOCKING_SYNC
+#define CU_EVENT_BLOCKING_SYNC 0x1
+#endif
+#ifndef CU_EVENT_DISABLE_TIMING
+#define CU_EVENT_DISABLE_TIMING 0x2
 #endif
 
 typedef CUresult (*PFN_cuInit)(unsigned int Flags);
 typedef CUresult (*PFN_cuDeviceGet)(CUdevice *device, int ordinal);
 typedef CUresult (*PFN_cuDevicePrimaryCtxRetain)(CUcontext *pctx, CUdevice dev);
 typedef CUresult (*PFN_cuDevicePrimaryCtxRelease)(CUdevice dev);
+typedef CUresult (*PFN_cuDevicePrimaryCtxSetFlags)(CUdevice dev, unsigned int flags);
 typedef CUresult (*PFN_cuCtxGetCurrent)(CUcontext *pctx);
 typedef CUresult (*PFN_cuCtxSetCurrent)(CUcontext ctx);
 typedef CUresult (*PFN_cuMemAlloc_v2)(CUdeviceptr *dptr, size_t bytesize);
@@ -202,6 +213,10 @@ typedef CUresult (*PFN_cuCtxSynchronize)(void);
 typedef CUresult (*PFN_cuStreamCreate)(CUstream *phStream, unsigned int Flags);
 typedef CUresult (*PFN_cuStreamDestroy_v2)(CUstream hStream);
 typedef CUresult (*PFN_cuStreamSynchronize)(CUstream hStream);
+typedef CUresult (*PFN_cuEventCreate)(CUevent *phEvent, unsigned int Flags);
+typedef CUresult (*PFN_cuEventDestroy_v2)(CUevent hEvent);
+typedef CUresult (*PFN_cuEventRecord)(CUevent hEvent, CUstream hStream);
+typedef CUresult (*PFN_cuEventSynchronize)(CUevent hEvent);
 typedef CUresult (*PFN_nvjpeg_cuModuleLoadData)(void **module, const void *image);
 typedef CUresult (*PFN_nvjpeg_cuModuleGetFunction)(void **function, void *module, const char *name);
 typedef CUresult (*PFN_nvjpeg_cuModuleUnload)(void *module);
@@ -229,6 +244,7 @@ typedef struct NVJPEG2KFunctions {
     PFN_cuDeviceGet                            DeviceGet;
     PFN_cuDevicePrimaryCtxRetain               PrimaryCtxRetain;
     PFN_cuDevicePrimaryCtxRelease              PrimaryCtxRelease;
+    PFN_cuDevicePrimaryCtxSetFlags             PrimaryCtxSetFlags;
     PFN_cuCtxGetCurrent                        CtxGetCurrent;
     PFN_cuCtxSetCurrent                        CtxSetCurrent;
     PFN_cuMemAlloc_v2                          MemAlloc;
@@ -241,6 +257,10 @@ typedef struct NVJPEG2KFunctions {
     PFN_cuStreamCreate                         StreamCreateCU;
     PFN_cuStreamDestroy_v2                     StreamDestroyCU;
     PFN_cuStreamSynchronize                    StreamSynchronize;
+    PFN_cuEventCreate                          EventCreate;
+    PFN_cuEventDestroy_v2                      EventDestroy;
+    PFN_cuEventRecord                          EventRecord;
+    PFN_cuEventSynchronize                     EventSynchronize;
     PFN_nvjpeg_cuModuleLoadData                  ModuleLoadData;
     PFN_nvjpeg_cuModuleGetFunction               ModuleGetFunction;
     PFN_nvjpeg_cuModuleUnload                    ModuleUnload;

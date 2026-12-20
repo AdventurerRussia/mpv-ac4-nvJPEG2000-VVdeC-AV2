@@ -420,3 +420,31 @@ index 0000000..333c102
 +// guard prevents restart loops while allowing a later transition to a
 +// different power mode. Returns true only when CreateProcessW works.
 +bool mp_nvapi_restart_once(struct mp_log *log, int mode, const char *current_file);
+diff --git a/player/main.c b/player/main.c
+index 2fbb19d..9dcdeb3 100644
+--- a/player/main.c
++++ b/player/main.c
+@@ -68,6 +68,7 @@
+ #include "core.h"
+ #include "client.h"
+ #include "command.h"
++#include "nvapi_pstate.h"
+ #include "screenshot.h"
+ 
+ #include "stream/stream_curl.h"
+@@ -404,6 +405,15 @@ int mp_initialize(struct MPContext *mpctx, char **options)
+         return 1; // register/unregister
+ #endif
+ 
++    // Auto starts from the ordinary-video policy, including in an idle
++    // window. A replacement process for JPEG 2000 must keep the MAX policy
++    // that its parent just saved until the decoder has been initialized.
++    const char *restart_mode = getenv("MPV_NVAPI_RESTARTED_MODE");
++    const char *restart_parent = getenv("MPV_NVAPI_WAIT_PID");
++    if (opts->nvapi_power == 2 &&
++        !(restart_parent && restart_mode && strcmp(restart_mode, "1") == 0))
++        mp_nvapi_set_power_mode(mpctx->log, MP_NVAPI_POWER_ADAPTIVE);
++
+     check_library_versions(mp_null_log, 0);
+ 
+     if (!mpctx->playlist->num_entries && !opts->player_idle_mode &&

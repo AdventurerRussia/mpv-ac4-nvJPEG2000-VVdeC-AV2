@@ -15,12 +15,45 @@ if (-not (Test-Path -LiteralPath $envDriveRoot)) {
     }
 }
 
-# Do not silently work in an unrelated R: drive.  A pre-existing mapping is
-# accepted only when it exposes this project's marker file; otherwise the
-# failure is explicit and actionable.
-$envProjectMarker = Join-Path $envDriveRoot 'agent\env.ps1'
-if (-not (Test-Path -LiteralPath $envProjectMarker -PathType Leaf)) {
-    throw "R: is mounted, but it does not point to this project. Expected: $envProjectMarker"
+# Compare directory identities, not marker names or file contents: another
+# checkout can also contain agent/env.ps1. Windows resolves SUBST drives and
+# directory links when opening the directory, so both handles identify the
+# actual directory even when the script itself was invoked through R:.
+if (-not ('MpvAc4DirectoryIdentity' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class MpvAc4DirectoryIdentity {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle,
+        StringBuilder path, uint size, uint flags);
+
+    public static string Resolve(string path) {
+        using (SafeFileHandle handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3,
+                                                   0x02000000, IntPtr.Zero)) {
+            if (handle.IsInvalid)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot open directory " + path);
+            var result = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, result, (uint)result.Capacity, 0);
+            if (length == 0 || length >= result.Capacity)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot resolve directory " + path);
+            return result.ToString().TrimEnd('\\');
+        }
+    }
+}
+'@
+}
+$envActualRoot = [MpvAc4DirectoryIdentity]::Resolve($envDriveRoot)
+$envExpectedRoot = [MpvAc4DirectoryIdentity]::Resolve($envProjectRoot)
+if (-not [string]::Equals($envActualRoot, $envExpectedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "R: is mounted to a different directory ($envActualRoot). Expected: $envExpectedRoot"
 }
 
 $envTmpRoot = Join-Path $envDriveRoot 'tmp'
