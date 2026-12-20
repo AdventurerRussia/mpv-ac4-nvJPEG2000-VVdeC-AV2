@@ -198,6 +198,41 @@ $filesToSync = @(
     'tests/test_t58_performance_ab.ps1'
 )
 
+# The published runner depends on the source test suite and helper scripts.
+# Select numbered tests plus explicitly named helpers; never copy arbitrary
+# workspace files, executables, result artifacts, media, toolchains or caches.
+$testHelperNames = @(
+    'benchmark_t23_simd_pack.c', 'j2k_parser_fuzz.c',
+    'jpeg2000_api_helpers.h', 'jpeg2000_extended.py', 'jpeg2000_fixture_encode.c',
+    'nvapi_pstate_ctl.py', 't61_flush_recovery_helper.c', 'test_nvapi_drs.c',
+    'test_patch.sh', 'test_process.ps1', 'test_jpeg2000_color_precision.py',
+    'test_jpeg2000_low_precision_range.py', 'test_jpeg2000_yuv_hint.py'
+)
+$agentSourceNames = @(
+    'audit.ps1', 'benchmark_nvjpeg2k_pack.ps1', 'build_and_test.ps1',
+    'build_fault_injection.ps1', 'check_release_artifacts.ps1',
+    'check_release_decoder.ps1', 'create_github_release.ps1', 'dev.ps1',
+    'doc_tool.py', 'docs.ps1', 'doctor.ps1', 'env.ps1',
+    'fast_rebuild_nvjpeg.ps1', 'fault_injection_overlay.py', 'git_status_all.ps1',
+    'iterate_nvjpeg.ps1', 'j2k_compare.ps1', 'j2k_tools.py', 'make_release_zip.ps1',
+    'make_test_streams.ps1', 'msys.ps1', 'parser_fuzz.py', 'prepare_codec_matrix.ps1',
+    'prepare_release.ps1', 'project_preflight.ps1', 'run_all_tests.ps1', 'sanitize.ps1',
+    'sync_release_repo.ps1', 'test_samples_nvjpeg.ps1', 'test_t59_abi_vs_sdk.py',
+    'update_nvjpeg_patch.ps1', 'verify_runtime_dlls.ps1'
+)
+$testSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests') -File |
+    Where-Object { $_.Name -match '^test_t\d{2}_[\w]+\.(c|ps1|py)$' -or
+                   $_.Name -in $testHelperNames } |
+    Sort-Object Name | ForEach-Object { 'tests/' + $_.Name })
+$helperSourceFiles = @($agentSourceNames | ForEach-Object { 'agent/' + $_ })
+if (-not ($testSourceFiles -contains 'tests/test_t63_jp2_resolution.c') -or
+    -not ($testSourceFiles -contains 'tests/test_jpeg2000_color_precision.py') -or
+    -not ($helperSourceFiles -contains 'agent/j2k_compare.ps1')) {
+    throw 'Required JPEG 2000 regression or helper sources are missing; refusing an incomplete synchronization.'
+}
+$filesToSync = @($filesToSync + $testSourceFiles + $helperSourceFiles + 'tests/audit/findings.json' |
+    Select-Object -Unique)
+
 foreach ($relativePath in $filesToSync) {
     # The portable player folder is the current source of the GUI-updated
     # autotuner. Keep the release mirror in sync so make_release_zip.ps1 cannot
@@ -295,6 +330,8 @@ $stagePaths = @(
     'tests/test_process.ps1',
     'tests/test_t58_performance_ab.ps1'
 )
+$stagePaths = @($stagePaths + $testSourceFiles + $helperSourceFiles + 'tests/audit/findings.json' |
+    Select-Object -Unique)
 if ($Version) {
     $stagePaths += "docs/releases/release_notes_$Version.md"
 }

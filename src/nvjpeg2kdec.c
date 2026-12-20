@@ -23,6 +23,7 @@
 #include "config.h"
 #include "libavutil/common.h"
 #include "libavutil/imgutils.h"
+#include "libavutil/intreadwrite.h"
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
@@ -247,18 +248,19 @@ static enum AVPixelFormat nvjpeg2k_hw_sw_format(enum AVPixelFormat pix_fmt, int 
     }
 }
 
-/* A portable PTX kernel for the same mask/left-shift performed by pack_plane.
+/* A portable PTX kernel for the same sample conversion performed by pack_plane.
  * Rows are addressed using the hardware frame pitch and only active samples
  * are touched. nvJPEG2000 writes the unshifted samples on the same stream. */
 static const char nvjpeg2k_shift_ptx[] =
     ".version 6.0\n.target sm_52\n.address_size 64\n"
     ".visible .entry shift_plane(.param .u64 base, .param .u64 pitch, "
     ".param .u32 width, .param .u32 height, .param .u32 bytes, "
-    ".param .u32 mask, .param .u32 shift) {\n"
+    ".param .u32 mask, .param .u32 shift, .param .u32 full_max) {\n"
     ".reg .pred %p<4>; .reg .b32 %r<16>; .reg .b64 %rd<8>;\n"
     "ld.param.u64 %rd0,[base]; ld.param.u64 %rd1,[pitch];\n"
     "ld.param.u32 %r0,[width]; ld.param.u32 %r1,[height];\n"
     "ld.param.u32 %r2,[bytes]; ld.param.u32 %r3,[mask]; ld.param.u32 %r4,[shift];\n"
+    "ld.param.u32 %r12,[full_max];\n"
     "mov.u32 %r5,%ctaid.x; mov.u32 %r6,%ntid.x; mov.u32 %r7,%tid.x;\n"
     "mad.lo.u32 %r8,%r5,%r6,%r7; mov.u32 %r5,%ctaid.y;\n"
     "mov.u32 %r6,%ntid.y; mov.u32 %r7,%tid.y; mad.lo.u32 %r5,%r5,%r6,%r7;\n"
@@ -266,7 +268,11 @@ static const char nvjpeg2k_shift_ptx[] =
     "@%p0 bra DONE; cvt.u64.u32 %rd2,%r5; mul.lo.u64 %rd2,%rd2,%rd1;\n"
     "mul.wide.u32 %rd3,%r8,%r2; add.u64 %rd4,%rd0,%rd2; add.u64 %rd4,%rd4,%rd3;\n"
     "setp.eq.u32 %p2,%r2,1; @%p2 ld.global.u8 %r9,[%rd4];\n"
-    "@!%p2 ld.global.u16 %r9,[%rd4]; and.b32 %r9,%r9,%r3; shl.b32 %r9,%r9,%r4;\n"
+    "@!%p2 ld.global.u16 %r9,[%rd4]; and.b32 %r9,%r9,%r3;\n"
+    "setp.eq.u32 %p3,%r12,0; @%p3 bra SHIFT;\n"
+    "mul.lo.u32 %r9,%r9,%r12; shr.u32 %r10,%r3,1; add.u32 %r9,%r9,%r10;\n"
+    "div.u32 %r9,%r9,%r3; bra STORE;\n"
+    "SHIFT: shl.b32 %r9,%r9,%r4; STORE:\n"
     "@%p2 st.global.u8 [%rd4],%r9; @!%p2 st.global.u16 [%rd4],%r9;\n"
     "DONE: ret; }\n";
 
@@ -1551,25 +1557,40 @@ static void parse_jp2_boxes(const uint8_t *data, int size, int *bad_jp2, AVRatio
             int vexp = (int8_t)resc[8];
             int hexp = (int8_t)resc[9];
             if (vnum && vden && hnum && hden) {
-                if (vexp > hexp) {
-                    vexp -= hexp;
-                    hexp = 0;
-                } else {
-                    hexp -= vexp;
-                    vexp = 0;
+                uint64_t num = vnum * hden, den = hnum * vden;
+                uint64_t a = num, b = den;
+                int exp = vexp - hexp;
+
+                /* Reduce before applying powers of ten. Large exponent
+                 * differences can still describe a small, exact SAR. */
+                while (b) {
+                    uint64_t r = a % b;
+                    a = b;
+                    b = r;
                 }
-                if (hexp <= 9 && vexp <= 9) {
-                    uint64_t hscale = 1, vscale = 1;
-                    for (int e = 0; e < hexp; e++) hscale *= 10;
-                    for (int e = 0; e < vexp; e++) vscale *= 10;
-                    if (hnum * vden <= (uint64_t)INT64_MAX / hscale &&
-                        vnum * hden <= (uint64_t)INT64_MAX / vscale) {
-                        av_reduce(&sar->den, &sar->num,
-                                  (int64_t)(hnum * vden * hscale),
-                                  (int64_t)(vnum * hden * vscale),
-                                  INT32_MAX);
+                num /= a;
+                den /= a;
+                while (exp) {
+                    uint64_t *scaled = exp > 0 ? &num : &den;
+                    uint64_t *opposite = exp > 0 ? &den : &num;
+                    uint64_t factor = 10;
+
+                    if (*opposite % 2 == 0) {
+                        *opposite /= 2;
+                        factor /= 2;
                     }
+                    if (*opposite % 5 == 0) {
+                        *opposite /= 5;
+                        factor /= 5;
+                    }
+                    if (*scaled > (uint64_t)INT64_MAX / factor)
+                        break;
+                    *scaled *= factor;
+                    exp += exp > 0 ? -1 : 1;
                 }
+                if (!exp)
+                    av_reduce(&sar->num, &sar->den,
+                              (int64_t)num, (int64_t)den, INT32_MAX);
             }
         }
     }
@@ -1713,10 +1734,12 @@ static enum NVColor classify_color(AVCodecContext *avctx, nvjpeg2kColorSpace_t j
         return NVCOL_RGB;
     if (yuv_hint == NVJPEG2K_YUV_HINT_CONTAINER && container_is_yuv(avctx))
         return NVCOL_YUV;
-    if (mct > 0)
-        return NVCOL_RGB;
-    if (container_is_yuv(avctx))
+    /* Preserve the prior four-component YUVA heuristic. */
+    if (ncomp == 4 && mct <= 0 && container_is_yuv(avctx))
         return NVCOL_YUV;
+    /* A matrix tag does not identify raw J2K components. Follow FFmpeg's
+     * native RGB default when JP2 color metadata is absent; the explicit
+     * container hint remains available for known full-resolution YCbCr. */
     return NVCOL_RGB;
 }
 
@@ -2112,8 +2135,64 @@ fail:
     return ret;
 }
 
+/* Apply the same full-range mapping to the native decoder's packed gray,
+ * gray-alpha and RGB output for unambiguous unsigned codestreams. */
+static int normalize_sw_samples(AVCodecContext *avctx, AVFrame *frame,
+                                const NVJPEG2KStreamSignature *sig)
+{
+    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
+    int depth, prec, shift, ret, ncomp = sig->ncomp;
+    uint32_t src_max, dst_max;
+
+    if (!sig->valid || ncomp < 1 || ncomp > 4 || sig->bad_jp2 ||
+        sig->nlt_type_mask || !desc || desc->nb_components != ncomp ||
+        (desc->flags & (AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM |
+                        AV_PIX_FMT_FLAG_HWACCEL | AV_PIX_FMT_FLAG_BE)) ||
+        (ncomp > 2 && !(desc->flags & AV_PIX_FMT_FLAG_RGB)))
+        return 0;
+    depth = desc->comp[0].depth;
+    prec = sig->precision[0];
+    if ((depth != 8 && depth != 16) || prec < 1 || prec >= depth)
+        return 0;
+    for (int c = 0; c < ncomp; c++)
+        if (sig->sgn[c] || sig->precision[c] != prec ||
+            desc->comp[c].depth != depth || desc->comp[c].shift)
+            return 0;
+    if (avctx->color_range == AVCOL_RANGE_MPEG && ncomp != 2 && ncomp != 4)
+        return 0;
+    ret = av_frame_make_writable(frame);
+    if (ret < 0)
+        return ret;
+    /* Native YA16 stores intermediate-precision samples unshifted; RGB48,
+     * RGBA64 and GRAY16 are left-aligned to sixteen bits. */
+    shift = frame->format == AV_PIX_FMT_YA16LE ? 0 : depth - prec;
+    src_max = (1u << prec) - 1;
+    dst_max = (1u << depth) - 1;
+    for (int c = 0; c < ncomp; c++) {
+        const AVComponentDescriptor *comp = &desc->comp[c];
+        int alpha = (desc->flags & AV_PIX_FMT_FLAG_ALPHA) && c == ncomp - 1;
+        if (!alpha && avctx->color_range == AVCOL_RANGE_MPEG)
+            continue;
+        for (int y = 0; y < frame->height; y++) {
+            uint8_t *row = frame->data[comp->plane] +
+                           (ptrdiff_t)y * frame->linesize[comp->plane] + comp->offset;
+            for (int x = 0; x < frame->width; x++) {
+                uint8_t *p = row + (ptrdiff_t)x * comp->step;
+                uint32_t v = (depth == 8 ? *p : AV_RL16(p)) >> shift;
+                v = ((v & src_max) * dst_max + src_max / 2) / src_max;
+                if (depth == 8)
+                    *p = v;
+                else
+                    AV_WL16(p, v);
+            }
+        }
+    }
+    return 0;
+}
+
 static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
-                       AVFrame *frame, int *got_frame, AVPacket *avpkt)
+                       AVFrame *frame, int *got_frame, AVPacket *avpkt,
+                       const NVJPEG2KStreamSignature *sig)
 {
     const AVCodec *codec;
     int ret;
@@ -2179,6 +2258,9 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
         return avpkt->size;
     if (ret < 0)
         return ret;
+    ret = normalize_sw_samples(avctx, frame, sig);
+    if (ret < 0)
+        return ret;
     if (frame->format == AV_PIX_FMT_XYZ12LE)
         set_dcp_color_metadata(frame);
 
@@ -2207,7 +2289,7 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
 
 static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
                       int plane, const void *src, size_t src_pitch, int bpp,
-                      uint32_t W, uint32_t H, int prec)
+                      uint32_t W, uint32_t H, int prec, int normalize)
 {
     int pw, ph, depth, dst_b, cw = 0, ch = 0;
     uint8_t *dst;
@@ -2228,8 +2310,26 @@ static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
     dst_b = depth > 8 ? 2 : 1;
     dst = frame->data[plane];
     dstride = frame->linesize[plane];
-    ret = nvjpeg2k_pack_plane_data(dst, dstride, src, src_pitch, bpp, dst_b,
-                                   W, H, depth, prec, av_get_cpu_flags());
+    if (normalize && depth > prec) {
+        uint32_t src_max = (1u << prec) - 1;
+        uint32_t dst_max = (1u << depth) - 1;
+        for (uint32_t y = 0; y < H; y++) {
+            const uint8_t *s = (const uint8_t *)src + y * src_pitch;
+            uint8_t *d = dst + (size_t)y * dstride;
+            for (uint32_t x = 0; x < W; x++) {
+                uint32_t v = bpp == 1 ? s[x] : ((const uint16_t *)s)[x];
+                v = ((v & src_max) * dst_max + src_max / 2) / src_max;
+                if (dst_b == 1)
+                    d[x] = v;
+                else
+                    ((uint16_t *)d)[x] = v;
+            }
+        }
+        ret = 0;
+    } else {
+        ret = nvjpeg2k_pack_plane_data(dst, dstride, src, src_pitch, bpp, dst_b,
+                                       W, H, depth, prec, av_get_cpu_flags());
+    }
     return ret < 0 ? AVERROR_PATCHWELCOME : 0;
 }
 
@@ -2269,7 +2369,8 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
                                     ctx->host_buf[0], ctx->dev_pitch[0],
                                     ctx->host_buf[1], ctx->dev_pitch[1],
                                     bpp, W, H, desc->comp[0].depth,
-                                    comp[0].precision);
+                                    comp[0].precision,
+                                    (avctx->color_range != AVCOL_RANGE_MPEG ? 1 : 0) | 2);
         if (ret < 0)
             return AVERROR_PATCHWELCOME;
         set_color_metadata(avctx, frame, desc, col, jp2_cs, ncomp);
@@ -2280,7 +2381,10 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
         ret = pack_plane(desc, frame, plane_map[c], ctx->host_buf[c],
                          ctx->dev_pitch[c], bpp,
                          comp[c].component_width, comp[c].component_height,
-                         comp[c].precision);
+                         comp[c].precision,
+                         ((ncomp == 1 || (desc->flags & AV_PIX_FMT_FLAG_RGB)) &&
+                          avctx->color_range != AVCOL_RANGE_MPEG) ||
+                         (ncomp == 4 && c == 3));
         if (ret < 0)
             return ret;
     }
@@ -2583,7 +2687,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     /* A failed stream synchronization does not establish that the nvJPEG2K
      * state is safe to reuse. Keep decoding subsequent packets in software. */
     if (nvjpeg2k_thread_state_should_fallback(ctx, &sig))
-        return sw_fallback(avctx, ctx, frame, got_frame, avpkt);
+        return sw_fallback(avctx, ctx, frame, got_frame, avpkt, &sig);
 
     if ((switched = cuda_enter(avctx, ctx, &saved)) < 0)
         return switched;
@@ -2988,7 +3092,14 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             uint32_t width = comp_info[c].component_width;
             uint32_t height = comp_info[c].component_height;
             uint32_t bytes = bpp, mask = (1u << prec) - 1, shift = sample_shift;
-            void *params[] = { &base, &pitch, &width, &height, &bytes, &mask, &shift };
+            int normalize = ((ncomp == 1 || ncomp == 2 ||
+                              (output_desc->flags & AV_PIX_FMT_FLAG_RGB)) &&
+                             avctx->color_range != AVCOL_RANGE_MPEG) ||
+                            (ncomp == 2 && c == 1) || (ncomp == 4 && c == 3);
+            uint32_t full_max = normalize ?
+                                (1u << output_desc->comp[0].depth) - 1 : 0;
+            void *params[] = { &base, &pitch, &width, &height, &bytes, &mask, &shift,
+                               &full_max };
             cr = ctx->fn.LaunchKernel(ctx->shift_kernel, (width + 31) / 32, (height + 7) / 8, 1,
                                       32, 8, 1, 0, ctx->cuda_stream, params, NULL);
             if (cr != CUDA_SUCCESS) {
@@ -3154,7 +3265,7 @@ done:
         av_frame_unref(frame);
     cuda_leave(ctx, saved, switched);
     if (fallback)
-        ret = sw_fallback(avctx, ctx, frame, got_frame, avpkt);
+        ret = sw_fallback(avctx, ctx, frame, got_frame, avpkt, &sig);
     return ret;
 }
 
@@ -3435,7 +3546,7 @@ static const AVOption options[] = {
                        "without JP2 color metadata",
       OFFSET(jp2_yuv_hint), AV_OPT_TYPE_INT, { .i64 = NVJPEG2K_YUV_HINT_AUTO },
       NVJPEG2K_YUV_HINT_AUTO, NVJPEG2K_YUV_HINT_RGB, FLAGS, .unit = "jp2_yuv_hint" },
-    { "auto", "Keep the existing MCT and container color hint heuristic", 0,
+    { "auto", "Use explicit JP2 color metadata or default raw components to RGB", 0,
       AV_OPT_TYPE_CONST, { .i64 = NVJPEG2K_YUV_HINT_AUTO }, INT_MIN, INT_MAX, FLAGS,
       .unit = "jp2_yuv_hint" },
     { "container", "Prefer a recognized container YUV matrix over MCT for "

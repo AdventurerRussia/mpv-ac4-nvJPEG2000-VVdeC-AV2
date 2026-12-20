@@ -106,12 +106,13 @@ $integrationMap = @{
     'T59' = 'test_t59_abi_vs_sdk'
     'T60' = 'test_t60_parser_fuzz'
     'T61' = 'test_t61_fault_injection'
+    'T62' = 'test_t62_rgb_bt709_auto'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
     $integrationIdsByName[$entry.Value] = $entry.Key
 }
-$extendedIds = @('T35', 'T38', 'T39', 'T41', 'T42', 'T43')
+$extendedIds = @('T35', 'T38', 'T39', 'T41', 'T42', 'T43', 'T64', 'T65', 'T66')
 $knownIds = @(
     @($seen.Keys | ForEach-Object { 'T{0:D2}' -f [int]$_ }) +
     @($integrationMap.Keys) + $extendedIds + @('T48')
@@ -130,9 +131,9 @@ if ($targeted) {
 $totalPassed = 0
 $totalFailed = 0
 $totalSkipped = 0
-$apiTests = @(34, 36, 37, 40, 44, 45, 49, 50, 51, 52, 53, 55, 56)
+$apiTests = @(34, 36, 37, 40, 44, 45, 49, 50, 51, 52, 53, 55, 56, 63)
 $codecTests = @(12, 19, 24)
-$skipAllowed = @(13, 34, 36, 44, 51, 52, 53, 56)
+$skipAllowed = @(13, 34, 36, 44, 51, 52, 53, 56, 63)
 $stageRoot = (Resolve-Path -LiteralPath $env:TEMP).ProviderPath
 $stage = Join-Path $stageRoot ("nvjpeg2k-test-" + [guid]::NewGuid().ToString('N'))
 $msys = 'R:\agent\msys.ps1'
@@ -229,7 +230,7 @@ Write-Host "==========================================================" -Foregro
 $integrationTests = @(
     'test_t14_zero_copy', 'test_t15_differential',
     'test_t47_gbrp_zero_copy',
-    'test_t59_abi_vs_sdk',
+    'test_t59_abi_vs_sdk', 'test_t62_rgb_bt709_auto',
     'test_t60_parser_fuzz',
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
@@ -272,6 +273,8 @@ foreach ($testName in $integrationTests) {
         } elseif ($testName -eq 'test_t60_parser_fuzz') {
             $fuzzArguments = @{ Fuzz = $Fuzz }
             $output = @(& $testPath @fuzzArguments)
+        } elseif ($testName -eq 'test_t62_rgb_bt709_auto') {
+            $output = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPath)
         } else {
             $output = @(& $testPath)
         }
@@ -305,6 +308,19 @@ foreach ($id in $extendedTests) {
     & 'R:\msys64\ucrt64\bin\python.exe' 'R:\tests\jpeg2000_extended.py' $id --seconds $SoakSeconds
     if ($LASTEXITCODE -eq 0) { $totalPassed++ }
     else { $totalFailed++ }
+}
+$additionalPythonTests = @{
+    'T64' = 'test_jpeg2000_low_precision_range.py'
+    'T65' = 'test_jpeg2000_yuv_hint.py'
+    'T66' = 'test_jpeg2000_color_precision.py'
+}
+foreach ($id in @('T64', 'T65', 'T66')) {
+    if (-not $targeted -or $requestedIds -contains $id) {
+        Write-Host "Running $id..."
+        & 'R:\msys64\ucrt64\bin\python.exe' (Join-Path 'R:\tests' $additionalPythonTests[$id])
+        if ($LASTEXITCODE -eq 0) { $totalPassed++ }
+        else { $totalFailed++ }
+    }
 }
 if (-not $targeted -or $requestedIds -contains 'T48') {
     Write-Host 'Running T48 CUDA format matrix...'

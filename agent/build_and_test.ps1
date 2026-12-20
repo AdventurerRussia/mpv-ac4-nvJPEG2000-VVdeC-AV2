@@ -54,7 +54,7 @@ if ($Target -in @('Ffmpeg', 'All')) {
     Invoke-MsysBuild 'cd /r/src/ffmpeg-upstream && make -j$(nproc) && make install'
 }
 if ($Target -in @('Mpv', 'All')) {
-    Invoke-MsysBuild 'ninja -C /r/mpv-build-cuda-short'
+    Invoke-MsysBuild 'ninja -C /r/mpv-build-cuda-short mpv.exe libmpv-2.dll'
     Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\mpv-build-cuda-short\mpv.exe')
 }
 

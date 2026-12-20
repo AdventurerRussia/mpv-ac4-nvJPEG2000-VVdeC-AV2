@@ -1,0 +1,251 @@
+﻿{
+    "schema":  1,
+    "audit":  "JPEG 2000 decoder audit 2.9.0",
+    "findings":  [
+                     {
+                         "id":  "R1",
+                         "title":  "JP2 color space after reserved StreamParse flags were cleared",
+                         "severity":  "Medium",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "nvJPEG2000 0.12",
+                                          "JP2 sYCC fixture"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T40"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "T40 PASS: JP2 enumerated colors"
+                                    },
+                         "verdict":  "NOT REPRODUCED",
+                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R1-T40.log",
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Current T40 run passed: 1 passed, 0 failed, 0 skipped."
+                     },
+                     {
+                         "id":  "R2",
+                         "title":  "Handwritten nvJPEG2000 loader ABI differs from SDK 0.12",
+                         "severity":  "Medium",
+                         "requires":  [
+                                          "NVIDIA nvJPEG2000 SDK 0.12 header"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T59"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "T59 PASS: 5 enum groups, 6 x64 struct layouts, and 14 function signatures"
+                                    },
+                         "verdict":  "NOT REPRODUCED",
+                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R2-T59.log",
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Current T59 run matched 5 enum groups, 6 x64 struct layouts, and 14 function signatures with SDK 0.12."
+                     },
+                     {
+                         "id":  "R3",
+                         "title":  "Raw three-component RGB and YCbCr interpretation is ambiguous without JP2 color metadata",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "Generated RGB MCT=0 tagged fixture",
+                                          "NVIDIA GPU"
+                                      ],
+                         "steps":  [
+                                       "agent/j2k_compare.ps1 -InputPath samples/jpeg2000/generated/rgb_mct0_bt709.mkv -Jp2YuvHint rgb -Paths Sysmem,Cuda"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "Sysmem:.*PASS.*Cuda:.*PASS"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\j2k_compare\\R3-matrix-20261219\\summary.md",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R3-compare\\report.md"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "12 fixture/hint configurations were compared on system-memory and CUDA paths. Eight passed both paths; the four BT.709 auto/container cases chose YUV while native chose RGB. The explicit rgb hint matched native samples. This records the expected ambiguity when container metadata conflicts with the raw MCT=0 component interpretation."
+                     },
+                     {
+                         "id":  "R4",
+                         "title":  "A transient Decode unsupported status disables GPU for later frames",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "FI decoder DLL"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T61"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "R4 decode_status_9, 10/10 frames"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-154607\\report.json",
+                                          "R:\\tests\\results\\audit\\R4-mpv-seek-20261219T121956Z\\report.json"
+                                      ],
+                         "last_run":  "2026-12-19T13:46:59.9445769Z",
+                         "notes":  "The current 120-frame status-9 injection passed and CUDA resumed. Hidden mpv also reported CUDA after the injected error and after a backward seek."
+                     },
+                     {
+                         "id":  "R5",
+                         "title":  "CUDA frame allocation failure repeats instead of falling back to system memory",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "FI decoder DLL"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T61"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "R5 hwbuf_alloc, 10/10 frames"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-123845\\report.json"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Red-Green: the earlier five-allocation-failure mutation produced 5/10 frames; the current injection produced 120/120, used system-memory transfer counters during fallback, and restored CUDA after flush."
+                     },
+                     {
+                         "id":  "R6",
+                         "title":  "nvJPEG2000 allocator callbacks may race or run on a different thread from Decode and Destroy",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "Compute Sanitizer"
+                                      ],
+                         "steps":  [
+                                       "agent/sanitize.ps1 -Mode ThreadIds -Threads 4",
+                                       "agent/sanitize.ps1 -Mode Sanitizer -Tool All -Frames 60 -Threads 4"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "ERROR SUMMARY: 0 errors"
+                                    },
+                         "verdict":  "NEED-INFO",
+                         "evidence":  [
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R6-sysmem-t1\\report.json",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R6-sysmem-t4\\report.json",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R6-cuda-t1\\report.json",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R6-cuda-t4\\report.json",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R6-compute-sanitizer.log"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "All four 500-frame routes had zero callback thread mismatches. Compute Sanitizer was not found in CUDA_PATH, the standard CUDA Toolkit bin directory, or PATH; memcheck/racecheck/synccheck/initcheck remain unverified."
+                     },
+                     {
+                         "id":  "R7",
+                         "title":  "Software fallback does not inherit error handling and related decoder settings",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "FFmpeg decoder source"
+                                      ],
+                         "steps":  [
+                                       "agent/audit.ps1 -Items R7 (checks source assignments in sw_fallback)"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "R7 source contract PASS"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R7-source-contract.log",
+                                          "R:\\tests\\results\\audit\\R7-corrupt-20261219\\report.json"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Fallback copies flags, flags2, err_recognition, skip_frame, and color metadata. Native and nvJPEG outputs match after RGB normalization for explode and ignore_err, with the same exit codes and 3/3 frames. The fixture remained decodable in both modes."
+                     },
+                     {
+                         "id":  "R8",
+                         "title":  "Decoder option documentation does not match pool sizing and NVAPI ranges",
+                         "severity":  "Low",
+                         "requires":  [
+                                          "FFmpeg decoder tests"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T18"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "3 passed, 0 failed"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R8-T18.log",
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Current T18 pool-size regression passed: 1 passed, 0 failed, 0 skipped."
+                     },
+                     {
+                         "id":  "R9",
+                         "title":  "close may free pinned host memory after CUDA context entry fails",
+                         "severity":  "Informational",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "FI decoder DLL"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T61"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "R9 cuda_enter_close, 10/10 frames"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-124040\\report.json"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Red-Green: the earlier close injection reported countersClear=False; the current first-context-entry failure retried resource destruction and logged zero remaining buffers, cache entries, streams, state, and handle."
+                     },
+                     {
+                         "id":  "R10",
+                         "title":  "SDK status TILE_TOO_LARGE (10) is missing from loader policy",
+                         "severity":  "Medium",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "nvJPEG2000 0.12 SDK header",
+                                          "FI decoder DLL"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T59,T61"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "TILE_TOO_LARGE = 10.*R10 parse_status_10.*R10 decode_status_10"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  [
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
+                                          "R:\\tests\\results\\fault_injection\\T61-20261219-123926\\report.json",
+                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R2-T59.log"
+                                      ],
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "Red-Green: the earlier status-10 parse/decode injections dropped one frame; current parse/decode status 10 and unknown status 11 each produced 120/120 frames via fallback. SDK docs describe TILE_TOO_LARGE as an nvjpeg2kEncode return; no real decoder return was reproduced. Unknown status values are logged numerically and use frame-level software fallback."
+                     },
+                     {
+                         "id":  "N1",
+                         "title":  "Non-type-3 NLT markers may affect decoded sample values",
+                         "severity":  "Optional",
+                         "requires":  [
+                                          "Reference Part-2 NLT fixture",
+                                          "Trusted reference decoder"
+                                      ],
+                         "steps":  [
+                                       "No executable check until a trusted reference stream is available."
+                                   ],
+                         "expect":  {
+                                        "exit_code":  null,
+                                        "regex":  ""
+                                    },
+                         "verdict":  "SKIPPED",
+                         "evidence":  null,
+                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "notes":  "No trusted non-type-3 Part-2 NLT reference stream and reference decoder are available in the sample corpus."
+                     }
+                 ]
+}

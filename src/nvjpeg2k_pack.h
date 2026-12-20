@@ -46,6 +46,18 @@ static inline uint16_t nvjpeg2k_pack_shift_sample(uint16_t value,
     return (uint16_t)v;
 }
 
+static inline uint16_t nvjpeg2k_pack_expand_sample(uint16_t value,
+                                                   uint32_t mask, int shift,
+                                                   int normalize)
+{
+    uint32_t v = value & mask;
+    if (normalize && shift > 0) {
+        uint32_t full_max = (mask << shift) | ((1u << shift) - 1);
+        return (uint16_t)((v * full_max + mask / 2) / mask);
+    }
+    return nvjpeg2k_pack_shift_sample(value, mask, shift);
+}
+
 #if defined(NVJPEG2K_PACK_X86_SIMD)
 
 static inline __m128i nvjpeg2k_pack_shift_sse2(__m128i value,
@@ -329,7 +341,8 @@ static inline int nvjpeg2k_pack_ya_data(uint8_t *dst, int dst_stride,
                                         const void *src_y, size_t pitch_y,
                                         const void *src_a, size_t pitch_a,
                                         int bpp, uint32_t width,
-                                        uint32_t height, int depth, int prec)
+                                        uint32_t height, int depth, int prec,
+                                        int normalize)
 {
     const int dst_b = depth > 8 ? 2 : 1;
     int shift;
@@ -367,8 +380,8 @@ static inline int nvjpeg2k_pack_ya_data(uint8_t *dst, int dst_stride,
                 memcpy(&yv, sy + (size_t)x * 2, sizeof(yv));
                 memcpy(&av, sa + (size_t)x * 2, sizeof(av));
             }
-            yv = nvjpeg2k_pack_shift_sample(yv, mask, shift);
-            av = nvjpeg2k_pack_shift_sample(av, mask, shift);
+            yv = nvjpeg2k_pack_expand_sample(yv, mask, shift, normalize & 1);
+            av = nvjpeg2k_pack_expand_sample(av, mask, shift, normalize & 2);
             size_t offset = (size_t)x * 2u * dst_b;
             d[offset] = (uint8_t)yv;
             if (dst_b == 2)

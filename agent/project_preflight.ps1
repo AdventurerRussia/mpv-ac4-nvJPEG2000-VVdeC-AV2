@@ -152,6 +152,7 @@ if ($Release) {
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     Add-Check '7-Zip release compressor' ($null -ne $sevenZip) ($(if ($sevenZip) { $sevenZip } else { '7z.exe not found' }))
     Check-Path 'release mpv executable' 'R:\mpv-build-cuda-short\mpv.exe'
+    Check-Path 'release libmpv library' 'R:\mpv-build-cuda-short\libmpv-2.dll'
     Check-Path 'release ffmpeg executable' 'R:\install\bin\ffmpeg.exe'
 
     Add-ReleaseArtifactFreshness 'release FFmpeg decoder build is current' @(
@@ -167,6 +168,13 @@ if ($Release) {
         'R:\src\mpv\player\nvapi_pstate.c',
         'R:\src\mpv\options\options.c'
     ) 'R:\mpv-build-cuda-short\mpv.exe'
+    Add-ReleaseArtifactFreshness 'release libmpv build is current' @(
+        'R:\src\mpv\video\decode\vd_lavc.c',
+        'R:\src\mpv\video\out\hwdec\hwdec_cuda.c',
+        'R:\src\mpv\video\out\hwdec\hwdec_cuda_d3d11.c',
+        'R:\src\mpv\player\nvapi_pstate.c',
+        'R:\src\mpv\options\options.c'
+    ) 'R:\mpv-build-cuda-short\libmpv-2.dll'
 
     if ($notesPath) {
         $artifactCheck = Join-Path $PSScriptRoot 'check_release_artifacts.ps1'
