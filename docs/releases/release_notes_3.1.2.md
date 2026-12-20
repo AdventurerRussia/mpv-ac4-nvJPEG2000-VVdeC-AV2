@@ -1,4 +1,4 @@
-## v3.1.2 — JPEG 2000 System-Memory Throughput and Low-CPU Synchronization
+## v3.1.2 — JPEG 2000 System-Memory Throughput, Low-CPU Sync, and Script/Tooling Hardening
 
 ### Improvements
 
@@ -45,6 +45,20 @@ CPU time (`utime`, system-memory output, run 1 of 240 frames):
 
 Note: `CU_MEMHOSTALLOC_DEVICEMAP` mapped output (18.8–29.7 FPS) and a separate `d2h_stream` without phase separation (196–200 FPS) were tested and rejected. On `test_12bit_1min_144mbps.mkv` (`gbrp12le`, 120 frames, 4 threads), system-memory decode improved from 82.19 to 85.17 FPS (+3.6%, `utime` 1.141s → 0.922s).
 
+#### `scripts/jpeg2000_autotune.lua`
+
+- **Safer cache writes and backup protection (`save_cache`)**: verifies `file:write()` and `file:close()` results before replacing the cache, protects a valid `.bak` file if the main cache is corrupt, and checks `is_file(backup)` before restoring on rename failure.
+- **Respect manual `hwdec-threads` overrides**: `restore_override()` now leaves `hwdec-threads` untouched if the user changed it during playback.
+- **Stricter `ffprobe` parsing and caching**: passes `-i` explicitly before the input path, validates `codec_name` before caching, and caches only definite non-JPEG 2000 codecs so incomplete/failed `ffprobe` output can recover on the next load.
+- **Log filtering & background telemetry**: filters `capture_power_profile_log` to NVAPI-related messages only, updates GPU telemetry / zero-copy / renderer status even while the OSD is hidden, and guards final telemetry sampling on active monitor timer state.
+- **Clearer transfer wording**: updates probe transfer status labels to `no DtoH / CPU pack transfers reported` / `cached: no transfers reported`.
+
+#### Build, Environment & Packaging Tooling
+
+- **`agent/env.ps1`**: verifies the real directory identity of `R:` via `GetFinalPathNameByHandleW` instead of only checking marker file existence, preventing accidental use of an unrelated checkout mapped to `R:`.
+- **`agent/msys.ps1`**: serializes concurrent MSYS runtime-DLL staging using a named global mutex (`Global\mpv-ac4-msys-runtime-stage`) and tracks `MPV_AC4_MSYS_STAGE_OWNER` so nested wrappers reuse already-staged DLLs without removing the parent's files.
+- **`agent/make_release_zip.ps1`**: requires `objdump.exe` explicitly, enumerates staged `.exe`/`.dll` files with `-LiteralPath -Force`, checks `objdump` exit codes, and excludes the Windows system library `AVICAP32.dll` from the bundled `^av` runtime import check.
+
 ### Bug Fixes
 
 #### NVAPI Power Profile
@@ -56,12 +70,21 @@ Note: `CU_MEMHOSTALLOC_DEVICEMAP` mapped output (18.8–29.7 FPS) and a separate
 - `patches/ffmpeg-9.0.2-nvjpeg2k.patch` — deferred DtoH, blocking event sync, non-temporal AVX2 copy, best-fit allocator cache, and sync-failure host-buffer retention.
 - `patches/mpv-0.42.0-nvapi-power-profile.patch` — preserve `MaxPerf` across JPEG 2000 process restart.
 
+### Tests Added & Updated
+
+- Added standalone regressions: `test_cuda_d3d11_faults.{c,ps1}` (9 injected-fault scenarios for `hwdec_cuda_d3d11.c`), `test_environment_guards.ps1`, `test_msys_stage_concurrency.ps1` + `test_msys_stage_stub.c`, `test_release_stage_imports.ps1`, and `test_jpeg2000_autotune.lua`.
+- Updated `test_t51_async_failure_sync.c` and `test_t53_close_after_sync_failure.c` to hook `EventSynchronize` after DtoH on the new two-phase sync path.
+- Updated `test_release_upload_guard.py` mock `git.cmd` argument matching (`T68`), and extended `test_t27_mpvs_patch_chain.ps1` and `test_t68_release_guards.ps1`.
+
 ### Verification
 
-- `T58` A/B performance comparison (`3.1.1` vs `3.1.2`) passed with full DLL runtimes.
-- `T23`, `T24`, `T25` (CUDA–D3D11 interop, zero DtoH/CPU-pack), `T45`, `T53` (updated to hook `EventSynchronize` after DtoH), `T56`, `T57` (system-t1=1, system-t4=4, cuda-t4=4 concurrent intervals), and `T59` (SDK 0.12 ABI) passed.
-- 24-frame DCP `XYZ12LE` `framemd5` matches byte-for-byte across `t1`, `t4`, and `hwaccel cuda -> xyz12le`.
-- `T27` and `T67` patch-chain reconstruction checks passed.
+- **Full default regression suite**: 57 passed, 0 failed, 0 skipped.
+- **JPEG 2000 sample verification**: 29 passed (25 clean, 4 with expected NLT warnings), 0 failed.
+- **Release preflight & payload**: 35/35 preflight checks passed; 55 PE files passed runtime DLL import audit; 76 ZIP payload checks passed.
+- **Standalone regressions**: `test_cuda_d3d11_faults.ps1` (9 scenarios), `test_environment_guards.ps1`, `test_msys_stage_concurrency.ps1`, `test_release_stage_imports.ps1`, and `test_jpeg2000_autotune.lua` all passed.
+- **`T58` A/B performance comparison (`3.1.1` vs `3.1.2`)**: passed with full DLL runtimes.
+- **`T25` (CUDA–D3D11 interop, zero DtoH/CPU-pack)**, **`T57` (system-t1=1, system-t4=4, cuda-t4=4 concurrent intervals)**, **`T59` (SDK 0.12 ABI)**, **`T27`**, and **`T67`** all passed.
+- **24-frame DCP `XYZ12LE` `framemd5`**: byte-exact match across `t1`, `t4`, and `hwaccel cuda -> xyz12le`.
 
 ### Component Versions
 

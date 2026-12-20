@@ -216,6 +216,11 @@ When working on decoder tasks and audit items:
   - `tests/test_t59_abi_vs_sdk.ps1` / `agent/test_t59_abi_vs_sdk.py` — default GPU-independent comparison of loader enums, x64 layouts, and function declarations against nvJPEG2000 SDK 0.12. `-VerifyRedGreen` checks FFmpeg `HEAD`'s pre-fix `TILE_TOO_LARGE` failure, the current passing loader, and a removed-enum mutation; evidence is written to `tests/results/abi_vs_sdk/`.
   - `tests/test_t60_parser_fuzz.ps1` / `agent/parser_fuzz.py` — default parser-marker extraction, harness checks, and 200,000 deterministic mutations. It reports whether ASan/UBSan/PageHeap is active and warns when no memory detector is available.
   - `tests/test_t61_fault_injection.ps1` and `tests/t61_flush_recovery_helper.c` — targeted NVIDIA integration checks for R4, R5, R9, and R10, including allocation-failure recovery after flush; requires the separate FI DLL.
+  - `tests/test_cuda_d3d11_faults.ps1` and `tests/test_cuda_d3d11_faults.c` — standalone injected-fault regression suite (9 scenarios) for the production `hwdec_cuda_d3d11.c` mapper. Run from the project root (`R:\tests\test_cuda_d3d11_faults.ps1`).
+  - `tests/test_environment_guards.ps1` — standalone regression tests for `agent/env.ps1` physical-root and `R:` mount guards. Run from the project root.
+  - `tests/test_msys_stage_concurrency.ps1` and `tests/test_msys_stage_stub.c` — standalone concurrent runtime-DLL staging test for `agent/msys.ps1` using a compiled stub `bash.exe`. Run from the project root.
+  - `tests/test_release_stage_imports.ps1` — standalone PE import enumeration check for `agent/make_release_zip.ps1`. Run from the project root.
+  - `tests/test_jpeg2000_autotune.lua` — standalone LuaJIT focused regression test for `scripts/jpeg2000_autotune.lua`. Run with `R:\msys64\ucrt64\bin\luajit.exe R:\tests\test_jpeg2000_autotune.lua "R:\MPV PLAYER AC-4\scripts\jpeg2000_autotune.lua"`.
 - `samples/` — Test media files:
   - `samples/jpeg2000/generated/` — reproducible tool-generated diagnostic fixtures and `manifest.json`; regenerate with `agent/make_test_streams.ps1`.
   - `samples/jpeg2000/` — J2K/JP2 box test files (`sample_colr_*.jp2`, `sample_nlt*.jp2`, `seq_*.j2k`), video streams (`test_*.mkv`), and `zc_10s/` (9 10-second zero-copy format verification streams).
