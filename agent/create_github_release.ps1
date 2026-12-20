@@ -30,6 +30,14 @@ if (-not $TagName) {
 if (-not $Version -and $TagName -match '^v?(\d+\.\d+\.\d+)$') {
     $Version = $Matches[1]
 }
+if (-not $Version) {
+    throw 'Release publication requires a MAJOR.MINOR.PATCH version and its exact v-prefixed tag.'
+}
+
+# Check source repositories before inspecting the mirror or any remote state.
+# This also applies to direct DryRun calls and leaves all repositories intact.
+& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Sources
+if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: source repositories are not clean.' }
 
 $targetCommitish = 'main'
 $sourceHead = ''
@@ -89,6 +97,16 @@ if (-not $ZipPath) { throw 'Unable to infer -ZipPath; specify the release archiv
 if (-not $NotesPath) { throw 'Unable to infer -NotesPath; specify the release notes explicitly.' }
 if (-not (Test-Path -LiteralPath $ZipPath)) { throw "Release archive not found: $ZipPath" }
 if (-not (Test-Path -LiteralPath $NotesPath)) { throw "Release notes not found: $NotesPath" }
+
+# These guards apply equally to DryRun, existing releases and overwrite mode.
+# No credentials or external requests are made until every local check passes.
+$powerShell = (Get-Command powershell.exe).Source
+& $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Publish
+if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: source guard failed.' }
+& $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_provenance.ps1') -Mode Verify
+if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: build provenance check failed.' }
+& $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_payload.ps1') -ZipPath $ZipPath
+if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: release payload does not match the current build.' }
 
 $zipFile = Get-Item -LiteralPath $ZipPath
 $assetName = $zipFile.Name
@@ -163,6 +181,9 @@ if ($Version) {
         $remoteTagCommit = $remoteTagObject
     }
     if ($remoteTagCommit) {
+        if ($remoteTagCommit -ne $sourceHead) {
+            throw "Existing tag $TagName points to $remoteTagCommit, not current HEAD $sourceHead. Use a new version; overwriting this release would misrepresent its source."
+        }
         $targetCommitish = $remoteTagCommit
     } elseif ($remoteMainHash -ne $sourceHead) {
         throw "No remote tag exists, and release source HEAD $sourceHead does not match origin/main $remoteMainHash. Push the reviewed main commit before creating the release."

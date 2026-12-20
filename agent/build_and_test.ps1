@@ -20,6 +20,10 @@ $fastNvjpeg = Join-Path $PSScriptRoot 'fast_rebuild_nvjpeg.ps1'
 $testRunner = Join-Path $PSScriptRoot 'run_all_tests.ps1'
 $sampleRunner = Join-Path $PSScriptRoot 'test_samples_nvjpeg.ps1'
 $dllAudit = Join-Path $PSScriptRoot 'verify_runtime_dlls.ps1'
+$provenanceScript = Join-Path $PSScriptRoot 'build_provenance.ps1'
+$provenancePath = Join-Path $projectRoot 'tests\results\build_provenance\latest.json'
+$initialFfmpegHead = ''
+$initialMpvHead = ''
 
 function Invoke-ProjectScript {
     param(
@@ -47,6 +51,31 @@ function Invoke-MsysBuild {
 Write-Host ("=== Build and test target: {0} ===" -f $Target) -ForegroundColor Cyan
 Invoke-ProjectScript $preflight
 
+if ($Target -eq 'All') {
+    # A failed or partial rebuild must never retain an apparently valid
+    # attestation from an older build. Ordinary dirty development builds are
+    # allowed, but cannot create release provenance.
+    if (Test-Path -LiteralPath $provenancePath -PathType Leaf) {
+        Remove-Item -LiteralPath $provenancePath -Force
+    }
+    $ffmpegRoot = Join-Path $projectRoot 'src\ffmpeg-upstream'
+    $mpvRoot = Join-Path $projectRoot 'src\mpv'
+    $ffStatus = @(& git -c "safe.directory=$ffmpegRoot" -C $ffmpegRoot status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect FFmpeg source status before the build.' }
+    $mpvStatus = @(& git -c "safe.directory=$mpvRoot" -C $mpvRoot status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect mpv source status before the build.' }
+    if ($ffStatus.Count -eq 0 -and $mpvStatus.Count -eq 0) {
+        $ffHeads = @(& git -c "safe.directory=$ffmpegRoot" -C $ffmpegRoot rev-parse HEAD)
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve FFmpeg HEAD.' }
+        $initialFfmpegHead = [string]$ffHeads[0]
+        $mpvHeads = @(& git -c "safe.directory=$mpvRoot" -C $mpvRoot rev-parse HEAD)
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve mpv HEAD.' }
+        $initialMpvHead = [string]$mpvHeads[0]
+    } else {
+        Write-Warning 'Sources are dirty; this development build cannot be used for a release.'
+    }
+}
+
 if ($Target -eq 'Nvjpeg') {
     Invoke-ProjectScript $fastNvjpeg
 }
@@ -56,6 +85,10 @@ if ($Target -in @('Ffmpeg', 'All')) {
 if ($Target -in @('Mpv', 'All')) {
     Invoke-MsysBuild 'ninja -C /r/mpv-build-cuda-short mpv.exe libmpv-2.dll'
     Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\mpv-build-cuda-short\mpv.exe')
+}
+if ($Target -eq 'All' -and $initialFfmpegHead -and $initialMpvHead) {
+    Invoke-ProjectScript $provenanceScript @('-Mode', 'Record',
+        '-ExpectedFfmpegHead', $initialFfmpegHead, '-ExpectedMpvHead', $initialMpvHead)
 }
 
 if ($BuildOnly) {

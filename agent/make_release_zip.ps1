@@ -8,6 +8,13 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
 
+# Direct packager calls must enforce the same source/provenance checks as the
+# release preflight, before creating or replacing any archive or player files.
+& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Snapshot
+if ($LASTEXITCODE -ne 0) { throw 'Release packaging blocked: source guard failed.' }
+& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_provenance.ps1') -Mode Verify
+if ($LASTEXITCODE -ne 0) { throw 'Release packaging blocked: build provenance check failed.' }
+
 $PLAYER_DIR = 'R:\MPV PLAYER AC-4'
 $MPV_BUILD_EXE = 'R:\mpv-build-cuda-short\mpv.exe'
 $MPV_BUILD_DLL = 'R:\mpv-build-cuda-short\libmpv-2.dll'

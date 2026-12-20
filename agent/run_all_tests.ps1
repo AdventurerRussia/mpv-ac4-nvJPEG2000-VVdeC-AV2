@@ -107,6 +107,8 @@ $integrationMap = @{
     'T60' = 'test_t60_parser_fuzz'
     'T61' = 'test_t61_fault_injection'
     'T62' = 'test_t62_rgb_bt709_auto'
+    'T67' = 'test_t67_ffmpeg_patch_chain'
+    'T68' = 'test_t68_release_guards'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -230,7 +232,7 @@ Write-Host "==========================================================" -Foregro
 $integrationTests = @(
     'test_t14_zero_copy', 'test_t15_differential',
     'test_t47_gbrp_zero_copy',
-    'test_t59_abi_vs_sdk', 'test_t62_rgb_bt709_auto',
+    'test_t59_abi_vs_sdk', 'test_t62_rgb_bt709_auto', 'test_t67_ffmpeg_patch_chain', 'test_t68_release_guards',
     'test_t60_parser_fuzz',
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',

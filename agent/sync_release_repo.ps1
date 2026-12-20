@@ -24,6 +24,10 @@ if (Test-Path -LiteralPath $envScript) {
 if (-not (Test-Path -LiteralPath (Join-Path $mirrorRoot '.git'))) {
     throw "Repository mirror is unavailable: $mirrorRoot"
 }
+if ($Version -and ($Commit -or $Push)) {
+    & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Sources
+    if ($LASTEXITCODE -ne 0) { throw 'Release synchronization blocked: source repositories are not clean.' }
+}
 
 function Invoke-MirrorGit {
     param([string[]]$Arguments)
@@ -206,12 +210,14 @@ $testHelperNames = @(
     'jpeg2000_api_helpers.h', 'jpeg2000_extended.py', 'jpeg2000_fixture_encode.c',
     'nvapi_pstate_ctl.py', 't61_flush_recovery_helper.c', 'test_nvapi_drs.c',
     'test_patch.sh', 'test_process.ps1', 'test_jpeg2000_color_precision.py',
-    'test_jpeg2000_low_precision_range.py', 'test_jpeg2000_yuv_hint.py'
+    'test_jpeg2000_low_precision_range.py', 'test_jpeg2000_yuv_hint.py',
+    'test_release_source_guard.ps1', 'test_release_payload_guard.py', 'test_build_provenance.py',
+    'test_release_upload_guard.py'
 )
 $agentSourceNames = @(
-    'audit.ps1', 'benchmark_nvjpeg2k_pack.ps1', 'build_and_test.ps1',
+    'audit.ps1', 'benchmark_nvjpeg2k_pack.ps1', 'build_and_test.ps1', 'build_provenance.ps1',
     'build_fault_injection.ps1', 'check_release_artifacts.ps1',
-    'check_release_decoder.ps1', 'create_github_release.ps1', 'dev.ps1',
+    'check_release_decoder.ps1', 'check_release_sources.ps1', 'check_release_payload.ps1', 'create_github_release.ps1', 'dev.ps1',
     'doc_tool.py', 'docs.ps1', 'doctor.ps1', 'env.ps1',
     'fast_rebuild_nvjpeg.ps1', 'fault_injection_overlay.py', 'git_status_all.ps1',
     'iterate_nvjpeg.ps1', 'j2k_compare.ps1', 'j2k_tools.py', 'make_release_zip.ps1',
@@ -227,6 +233,10 @@ $testSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests')
 $helperSourceFiles = @($agentSourceNames | ForEach-Object { 'agent/' + $_ })
 if (-not ($testSourceFiles -contains 'tests/test_t63_jp2_resolution.c') -or
     -not ($testSourceFiles -contains 'tests/test_jpeg2000_color_precision.py') -or
+    -not ($testSourceFiles -contains 'tests/test_release_source_guard.ps1') -or
+    -not ($testSourceFiles -contains 'tests/test_release_payload_guard.py') -or
+    -not ($testSourceFiles -contains 'tests/test_build_provenance.py') -or
+    -not ($testSourceFiles -contains 'tests/test_release_upload_guard.py') -or
     -not ($helperSourceFiles -contains 'agent/j2k_compare.ps1')) {
     throw 'Required JPEG 2000 regression or helper sources are missing; refusing an incomplete synchronization.'
 }
@@ -272,6 +282,11 @@ if ($Version) {
     }
 }
 
+if ($Version -and ($Commit -or $Push)) {
+    & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Snapshot
+    if ($LASTEXITCODE -ne 0) { throw 'Release synchronization blocked: source snapshots or patch chain are inconsistent.' }
+}
+
 # A unified patch represents an empty context line with one leading space.
 # When the patch file itself is changed, Git's outer diff reports those
 # required prefix spaces as trailing whitespace.  The patch-chain test already
@@ -281,6 +296,10 @@ Invoke-MirrorGit @('diff', '--check', '--', '.', ':(exclude)patches/*.patch') | 
 $status = Invoke-MirrorGit @('status', '--short')
 if (-not $status) {
     if ($Push) {
+        & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Publish
+        if ($LASTEXITCODE -ne 0) { throw 'Release push blocked: source guard failed.' }
+        & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_provenance.ps1') -Mode Verify
+        if ($LASTEXITCODE -ne 0) { throw 'Release push blocked: build provenance check failed.' }
         $branch = (Invoke-MirrorGit @('branch', '--show-current') | Select-Object -First 1).Trim()
         if (-not $branch) {
             throw 'Cannot push: the mirror has no current branch.'
@@ -355,6 +374,10 @@ if (-not $CommitMessage) {
 Invoke-MirrorGit @('commit', '-m', $CommitMessage) | Out-Null
 
 if ($Push) {
+    & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Publish
+    if ($LASTEXITCODE -ne 0) { throw 'Release push blocked: source guard failed.' }
+    & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_provenance.ps1') -Mode Verify
+    if ($LASTEXITCODE -ne 0) { throw 'Release push blocked: build provenance check failed.' }
     $branch = (Invoke-MirrorGit @('branch', '--show-current') | Select-Object -First 1).Trim()
     if (-not $branch) {
         throw 'Cannot push: the mirror has no current branch.'

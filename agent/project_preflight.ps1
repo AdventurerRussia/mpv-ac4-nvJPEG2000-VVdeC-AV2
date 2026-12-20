@@ -123,6 +123,14 @@ if (Test-Path -LiteralPath (Join-Path $repoPath '.git')) {
 }
 
 if ($Release) {
+    $sourceGuard = Join-Path $PSScriptRoot 'check_release_sources.ps1'
+    $guardOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $sourceGuard -Mode Snapshot 2>&1)
+    $guardExit = $LASTEXITCODE
+    Add-Check 'release sources committed and synchronized' ($guardExit -eq 0) (($guardOutput | ForEach-Object { $_.ToString() }) -join ' ')
+    $provenance = Join-Path $PSScriptRoot 'build_provenance.ps1'
+    $provenanceOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $provenance -Mode Verify 2>&1)
+    $provenanceExit = $LASTEXITCODE
+    Add-Check 'release build provenance matches current sources' ($provenanceExit -eq 0) (($provenanceOutput | ForEach-Object { $_.ToString() }) -join ' ')
     if ($Version -notmatch '^\d+\.\d+\.\d+$') {
         Add-Check 'release version' $false ("invalid version: '$Version' (expected MAJOR.MINOR.PATCH)")
     } else {
