@@ -197,6 +197,8 @@ $filesToSync = @(
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
     'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
+    'patches/ffmpeg-9.0.2-ac4.patch',
+    'patches/ffmpeg-9.0.2-libdav2d.patch',
     'scripts/jpeg2000_autotune.lua',
     'tests/test_process.ps1',
     'tests/test_t58_performance_ab.ps1'
@@ -341,6 +343,8 @@ $stagePaths = @(
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
     'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
+    'patches/ffmpeg-9.0.2-ac4.patch',
+    'patches/ffmpeg-9.0.2-libdav2d.patch',
     'src/nvjpeg2kdec.c',
     'src/nvjpeg2k_loader.h',
     'src/nvjpeg2k_pack.h',

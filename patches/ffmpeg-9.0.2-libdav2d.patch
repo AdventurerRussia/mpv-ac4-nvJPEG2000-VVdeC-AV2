@@ -1,8 +1,7 @@
-﻿diff --git a/configure b/configure
-index 374bd5c1..7435864d 100755
+diff --git a/configure b/configure
 --- a/configure
 +++ b/configure
-@@ -226,6 +226,7 @@ External library support:
+@@ -226,6 +226,7 @@
    --enable-libcdio         enable audio CD grabbing with libcdio [no]
    --enable-libcodec2       enable codec2 en/decoding using libcodec2 [no]
    --enable-libdav1d        enable AV1 decoding via libdav1d [no]
@@ -10,15 +9,7 @@ index 374bd5c1..7435864d 100755
    --enable-libdavs2        enable AVS2 decoding via libdavs2 [no]
    --enable-libdc1394       enable IIDC-1394 grabbing using libdc1394
                             and libraw1394 [no]
-@@ -299,6 +300,7 @@ External library support:
-                            native implementation exists [no]
-   --enable-libvpx          enable VP8 and VP9 de/encoding via libvpx [no]
-   --enable-libvvenc        enable H.266/VVC encoding via vvenc [no]
-+  --enable-libvvdec        enable H.266/VVC decoding via vvdec [no]
-   --enable-libwebp         enable WebP encoding via libwebp [no]
-   --enable-libx264         enable H.264 encoding via x264 [no]
-   --enable-libx265         enable HEVC encoding via x265 [no]
-@@ -2083,6 +2085,7 @@ EXTERNAL_LIBRARY_LIST="
+@@ -2084,6 +2085,7 @@
      libcaca
      libcodec2
      libdav1d
@@ -26,15 +17,7 @@ index 374bd5c1..7435864d 100755
      libdc1394
      libflite
      libfontconfig
-@@ -2141,6 +2144,7 @@ EXTERNAL_LIBRARY_LIST="
-     libvorbis
-     libvpx
-     libvvenc
-+    libvvdec
-     libwebp
-     libxevd
-     libxevdb
-@@ -3823,6 +3827,8 @@ libcodec2_decoder_deps="libcodec2"
+@@ -3825,6 +3827,8 @@
  libcodec2_encoder_deps="libcodec2"
  libdav1d_decoder_deps="libdav1d"
  libdav1d_decoder_select="itut_t35"
@@ -43,16 +26,7 @@ index 374bd5c1..7435864d 100755
  libdavs2_decoder_deps="libdavs2"
  libdavs2_decoder_select="avs2_parser"
  libfdk_aac_decoder_deps="libfdk_aac"
-@@ -3884,6 +3890,8 @@ libvpx_vp8_encoder_deps="libvpx"
- libvpx_vp9_decoder_deps="libvpx"
- libvpx_vp9_encoder_deps="libvpx"
- libvvenc_encoder_deps="libvvenc"
-+libvvdec_decoder_deps="libvvdec"
-+libvvdec_decoder_select="vvc_mp4toannexb_bsf"
- libwebp_encoder_deps="libwebp"
- libwebp_anim_encoder_deps="libwebp"
- libx262_encoder_deps="libx262"
-@@ -7332,6 +7340,7 @@ enabled libbs2b           && require_pkg_config libbs2b libbs2b bs2b.h bs2b_open
+@@ -7336,6 +7340,7 @@
  enabled libcaca           && require_pkg_config libcaca caca caca.h caca_create_canvas
  enabled libcodec2         && require libcodec2 codec2/codec2.h codec2_create -lcodec2
  enabled libdav1d          && require_pkg_config libdav1d "dav1d >= 1.0.0" "dav1d/dav1d.h" dav1d_version
@@ -60,19 +34,18 @@ index 374bd5c1..7435864d 100755
  enabled libdavs2          && require_pkg_config libdavs2 "davs2 >= 1.6.0" davs2.h davs2_decoder_open
  enabled libdc1394         && require_pkg_config libdc1394 libdc1394-2 dc1394/dc1394.h dc1394_new
  enabled libdrm            && check_pkg_config libdrm libdrm xf86drm.h drmGetVersion
-@@ -7487,6 +7496,7 @@ enabled libvpx            && {
- }
- 
- enabled libvvenc          && require_pkg_config libvvenc "libvvenc >= 1.6.1" "vvenc/vvenc.h" vvenc_get_version
-+enabled libvvdec          && require_pkg_config libvvdec "libvvdec >= 1.6.0" "vvdec/vvdec.h" vvdec_get_version
- enabled libwebp           && {
-     enabled libwebp_encoder      && require_pkg_config libwebp "libwebp >= 0.2.0" webp/encode.h WebPGetEncoderVersion
-     enabled libwebp_anim_encoder && check_pkg_config libwebp_anim_encoder "libwebpmux >= 0.4.0" webp/mux.h WebPAnimEncoderOptionsInit; }
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
-index 30a7b0e1..6396cd51 100644
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
-@@ -1174,6 +1174,7 @@ OBJS-$(CONFIG_LIBARIBCAPTION_DECODER)     += libaribcaption.o ass.o
+@@ -511,6 +511,7 @@
+                                           jpeg2000dwt.o
+ OBJS-$(CONFIG_JPEG2000_DECODER)        += jpeg2000dec.o jpeg2000.o jpeg2000dsp.o \
+                                           jpeg2000dwt.o mqcdec.o mqc.o jpeg2000htdec.o
++OBJS-$(CONFIG_JPEG2000_NVJPEG_DECODER) += nvjpeg2kdec.o
+ OBJS-$(CONFIG_JPEGLS_DECODER)          += jpeglsdec.o jpegls.o
+ OBJS-$(CONFIG_JPEGLS_ENCODER)          += jpeglsenc.o jpegls.o
+ OBJS-$(CONFIG_JV_DECODER)              += jvdec.o
+@@ -1173,6 +1174,7 @@
  OBJS-$(CONFIG_LIBCODEC2_DECODER)          += libcodec2.o
  OBJS-$(CONFIG_LIBCODEC2_ENCODER)          += libcodec2.o
  OBJS-$(CONFIG_LIBDAV1D_DECODER)           += libdav1d.o av1_parse.o
@@ -80,15 +53,7 @@ index 30a7b0e1..6396cd51 100644
  OBJS-$(CONFIG_LIBDAVS2_DECODER)           += libdavs2.o
  OBJS-$(CONFIG_LIBFDK_AAC_DECODER)         += libfdk-aacdec.o
  OBJS-$(CONFIG_LIBFDK_AAC_ENCODER)         += libfdk-aacenc.o
-@@ -1221,6 +1222,7 @@ OBJS-$(CONFIG_LIBVPX_VP8_ENCODER)         += libvpxenc.o
- OBJS-$(CONFIG_LIBVPX_VP9_DECODER)         += libvpxdec.o
- OBJS-$(CONFIG_LIBVPX_VP9_ENCODER)         += libvpxenc.o
- OBJS-$(CONFIG_LIBVVENC_ENCODER)           += libvvenc.o
-+OBJS-$(CONFIG_LIBVVDEC_DECODER)           += libvvdec.o
- OBJS-$(CONFIG_LIBWEBP_ENCODER)            += libwebpenc_common.o libwebpenc.o
- OBJS-$(CONFIG_LIBWEBP_ANIM_ENCODER)       += libwebpenc_common.o libwebpenc_animencoder.o
- OBJS-$(CONFIG_LIBX262_ENCODER)            += libx264.o
-@@ -1244,6 +1246,7 @@ OBJS-$(CONFIG_AHX_PARSER)              += ahx_parser.o
+@@ -1244,6 +1246,7 @@
  OBJS-$(CONFIG_AMR_PARSER)              += amr_parser.o
  OBJS-$(CONFIG_APV_PARSER)              += apv_parser.o
  OBJS-$(CONFIG_AV1_PARSER)              += av1_parser.o av1_parse.o
@@ -97,10 +62,17 @@ index 30a7b0e1..6396cd51 100644
  OBJS-$(CONFIG_AVS3_PARSER)             += avs3_parser.o
  OBJS-$(CONFIG_BMP_PARSER)              += bmp_parser.o
 diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
-index 01a747cb..807d335c 100644
 --- a/libavcodec/allcodecs.c
 +++ b/libavcodec/allcodecs.c
-@@ -776,6 +776,7 @@ extern const FFCodec ff_libaribb24_decoder;
+@@ -179,6 +179,7 @@
+ extern const FFCodec ff_interplay_video_decoder;
+ extern const FFCodec ff_ipu_decoder;
+ extern const FFCodec ff_jpeg2000_encoder;
++extern const FFCodec ff_jpeg2000_nvjpeg_decoder;
+ extern const FFCodec ff_jpeg2000_decoder;
+ extern const FFCodec ff_jpegls_encoder;
+ extern const FFCodec ff_jpegls_decoder;
+@@ -775,6 +776,7 @@
  extern const FFCodec ff_libcodec2_encoder;
  extern const FFCodec ff_libcodec2_decoder;
  extern const FFCodec ff_libdav1d_decoder;
@@ -108,37 +80,27 @@ index 01a747cb..807d335c 100644
  extern const FFCodec ff_libdavs2_decoder;
  extern const FFCodec ff_libfdk_aac_encoder;
  extern const FFCodec ff_libfdk_aac_decoder;
-@@ -819,6 +820,7 @@ extern const FFCodec ff_libvpx_vp8_decoder;
- extern const FFCodec ff_libvpx_vp9_encoder;
- extern const FFCodec ff_libvpx_vp9_decoder;
- extern const FFCodec ff_libvvenc_encoder;
-+extern const FFCodec ff_libvvdec_decoder;
- /* preferred over libwebp */
- extern const FFCodec ff_libwebp_anim_encoder;
- extern const FFCodec ff_libwebp_encoder;
 diff --git a/libavcodec/codec_desc.c b/libavcodec/codec_desc.c
-index 81c095be..3f7ab5cc 100644
 --- a/libavcodec/codec_desc.c
 +++ b/libavcodec/codec_desc.c
-@@ -1992,6 +1992,13 @@ static const AVCodecDescriptor codec_descriptors[] = {
+@@ -1991,6 +1991,13 @@
+         .long_name = NULL_IF_CONFIG_SMALL("Animated WebP"),
          .props     = AV_CODEC_PROP_LOSSY | AV_CODEC_PROP_LOSSLESS,
          .mime_types= MT("image/webp"),
-     },
++    },
 +    {
 +        .id        = AV_CODEC_ID_AV2,
 +        .type      = AVMEDIA_TYPE_VIDEO,
 +        .name      = "av2",
 +        .long_name = NULL_IF_CONFIG_SMALL("Alliance for Open Media AV2"),
 +        .props     = AV_CODEC_PROP_LOSSY,
-+    },
+     },
  
      /* various PCM "codecs" */
-     {
 diff --git a/libavcodec/codec_id.h b/libavcodec/codec_id.h
-index 668a068e..45e670f3 100644
 --- a/libavcodec/codec_id.h
 +++ b/libavcodec/codec_id.h
-@@ -324,6 +324,7 @@ enum AVCodecID {
+@@ -324,6 +324,7 @@
      AV_CODEC_ID_PRORES_RAW,
      AV_CODEC_ID_JPEGXS,
      AV_CODEC_ID_WEBP_ANIM,
@@ -147,16 +109,9 @@ index 668a068e..45e670f3 100644
      /* various PCM "codecs" */
      AV_CODEC_ID_FIRST_AUDIO = 0x10000,     ///< A dummy id pointing at the start of audio codecs
 diff --git a/libavcodec/parsers.c b/libavcodec/parsers.c
-index b54442a0..e40a16ed 100644
 --- a/libavcodec/parsers.c
 +++ b/libavcodec/parsers.c
-@@ -24,11 +24,13 @@
- extern const FFCodecParser ff_aac_parser;
- extern const FFCodecParser ff_aac_latm_parser;
- extern const FFCodecParser ff_ac3_parser;
-+extern const FFCodecParser ff_ac4_parser;
- extern const FFCodecParser ff_adx_parser;
- extern const FFCodecParser ff_ahx_parser;
+@@ -30,6 +30,7 @@
  extern const FFCodecParser ff_amr_parser;
  extern const FFCodecParser ff_apv_parser;
  extern const FFCodecParser ff_av1_parser;
@@ -165,10 +120,9 @@ index b54442a0..e40a16ed 100644
  extern const FFCodecParser ff_avs3_parser;
  extern const FFCodecParser ff_bmp_parser;
 diff --git a/libavformat/isom_tags.c b/libavformat/isom_tags.c
-index c0c239d3..92c9f3af 100644
 --- a/libavformat/isom_tags.c
 +++ b/libavformat/isom_tags.c
-@@ -155,6 +155,7 @@ const AVCodecTag ff_codec_movvideo_tags[] = {
+@@ -155,6 +155,7 @@
      { AV_CODEC_ID_VP8,  MKTAG('v', 'p', '0', '8') }, /* VP8 */
      { AV_CODEC_ID_VP9,  MKTAG('v', 'p', '0', '9') }, /* VP9 */
      { AV_CODEC_ID_AV1,  MKTAG('a', 'v', '0', '1') }, /* AV1 */
@@ -177,10 +131,9 @@ index c0c239d3..92c9f3af 100644
      { AV_CODEC_ID_MPEG1VIDEO, MKTAG('m', '1', 'v', ' ') },
      { AV_CODEC_ID_MPEG1VIDEO, MKTAG('m', '1', 'v', '1') }, /* Apple MPEG-1 Camcorder */
 diff --git a/libavformat/ivfenc.c b/libavformat/ivfenc.c
-index 9feaea35..361d49da 100644
 --- a/libavformat/ivfenc.c
 +++ b/libavformat/ivfenc.c
-@@ -32,9 +32,10 @@ static int ivf_init(AVFormatContext *s)
+@@ -32,9 +32,10 @@
      AVCodecParameters *par = s->streams[0]->codecpar;
  
      if (!(par->codec_id == AV_CODEC_ID_AV1 ||
@@ -192,7 +145,7 @@ index 9feaea35..361d49da 100644
          return AVERROR(EINVAL);
      }
  
-@@ -61,7 +62,8 @@ static int ivf_write_header(AVFormatContext *s)
+@@ -61,7 +62,8 @@
      avio_wl16(pb, 32); // header length
      avio_wl32(pb,
                par->codec_id == AV_CODEC_ID_VP9 ? AV_RL32("VP90") :
@@ -202,7 +155,7 @@ index 9feaea35..361d49da 100644
      avio_wl16(pb, par->width);
      avio_wl16(pb, par->height);
      avio_wl32(pb, s->streams[0]->time_base.den);
-@@ -108,6 +110,7 @@ static const AVCodecTag codec_ivf_tags[] = {
+@@ -108,6 +110,7 @@
      { AV_CODEC_ID_VP8,  MKTAG('V', 'P', '8', '0') },
      { AV_CODEC_ID_VP9,  MKTAG('V', 'P', '9', '0') },
      { AV_CODEC_ID_AV1,  MKTAG('A', 'V', '0', '1') },
@@ -211,10 +164,9 @@ index 9feaea35..361d49da 100644
  };
  
 diff --git a/libavformat/matroska.c b/libavformat/matroska.c
-index 60584e26..65e3bdbd 100644
 --- a/libavformat/matroska.c
 +++ b/libavformat/matroska.c
-@@ -78,6 +78,7 @@ const CodecTags ff_mkv_codec_tags[]={
+@@ -78,6 +78,7 @@
      {"S_ARIBSUB"        , AV_CODEC_ID_ARIB_CAPTION},
  
      {"V_AV1"            , AV_CODEC_ID_AV1},
@@ -222,7 +174,7 @@ index 60584e26..65e3bdbd 100644
      {"V_AVS2"           , AV_CODEC_ID_AVS2},
      {"V_AVS3"           , AV_CODEC_ID_AVS3},
      {"V_DIRAC"          , AV_CODEC_ID_DIRAC},
-@@ -111,6 +112,7 @@ const CodecTags ff_webm_codec_tags[] = {
+@@ -111,6 +112,7 @@
      {"V_VP8"            , AV_CODEC_ID_VP8},
      {"V_VP9"            , AV_CODEC_ID_VP9},
      {"V_AV1"            , AV_CODEC_ID_AV1},
@@ -231,10 +183,9 @@ index 60584e26..65e3bdbd 100644
      {"A_VORBIS"         , AV_CODEC_ID_VORBIS},
      {"A_OPUS"           , AV_CODEC_ID_OPUS},
 diff --git a/libavformat/movenc.c b/libavformat/movenc.c
-index 6f93eb3e..b6f8d60f 100644
 --- a/libavformat/movenc.c
 +++ b/libavformat/movenc.c
-@@ -9251,6 +9251,7 @@ static const AVCodecTag codec_mp4_tags[] = {
+@@ -9251,6 +9251,7 @@
      { AV_CODEC_ID_TSCC2,           MKTAG('m', 'p', '4', 'v') },
      { AV_CODEC_ID_VP9,             MKTAG('v', 'p', '0', '9') },
      { AV_CODEC_ID_AV1,             MKTAG('a', 'v', '0', '1') },
@@ -243,10 +194,9 @@ index 6f93eb3e..b6f8d60f 100644
      { AV_CODEC_ID_ALAC,            MKTAG('a', 'l', 'a', 'c') },
      { AV_CODEC_ID_MP4ALS,          MKTAG('m', 'p', '4', 'a') },
 diff --git a/libavformat/riff.c b/libavformat/riff.c
-index 21de951e..a38a8039 100644
 --- a/libavformat/riff.c
 +++ b/libavformat/riff.c
-@@ -483,6 +483,7 @@ const AVCodecTag ff_codec_bmp_tags[] = {
+@@ -483,6 +483,7 @@
      { AV_CODEC_ID_SCPR,         MKTAG('S', 'C', 'P', 'R') },
      { AV_CODEC_ID_CLEARVIDEO,   MKTAG('U', 'C', 'O', 'D') },
      { AV_CODEC_ID_AV1,          MKTAG('A', 'V', '0', '1') },
@@ -256,10 +206,9 @@ index 21de951e..a38a8039 100644
      { AV_CODEC_ID_IMM4,         MKTAG('I', 'M', 'M', '4') },
 diff --git a/libavcodec/libdav2d.c b/libavcodec/libdav2d.c
 new file mode 100644
-index 00000000..f1869ff1
 --- /dev/null
 +++ b/libavcodec/libdav2d.c
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,620 @@
 +/*
 + * Copyright (c) 2026 Antigravity / mpv-ac4 project
 + * Based on libdav1d.c:
@@ -882,7 +831,6 @@ index 00000000..f1869ff1
 +};
 diff --git a/libavcodec/av2_parser.c b/libavcodec/av2_parser.c
 new file mode 100644
-index 00000000..f476b96c
 --- /dev/null
 +++ b/libavcodec/av2_parser.c
 @@ -0,0 +1,85 @@
