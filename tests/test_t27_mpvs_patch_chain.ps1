@@ -14,6 +14,7 @@ $patches = @(
 $expected = @($patches | ForEach-Object { [IO.Path]::GetFileName($_) })
 $expectedSourcePaths = @(
     'common/codecs.c',
+    'demux/demux_lavf.c',
     'demux/demux_mkv.c',
     'meson.build',
     'options/options.c',
@@ -51,7 +52,7 @@ foreach ($patch in $patches) {
 }
 
 $d3d11Patch = Get-Content -LiteralPath $patches[3] -Raw
-$allowed = @('demux/demux_mkv.c', 'meson.build', 'video/out/hwdec/hwdec_cuda.c', 'video/out/hwdec/hwdec_cuda.h',
+$allowed = @('demux/demux_lavf.c', 'demux/demux_mkv.c', 'meson.build', 'video/out/hwdec/hwdec_cuda.c', 'video/out/hwdec/hwdec_cuda.h',
     'video/out/hwdec/hwdec_cuda_d3d11.c', 'video/out/hwdec/hwdec_cuda_gl.c', 'video/out/hwdec/hwdec_cuda_vk.c')
 $headers = @($d3d11Patch -split '\r?\n' | Where-Object { $_ -match '^diff --git ' })
 foreach ($header in $headers) {

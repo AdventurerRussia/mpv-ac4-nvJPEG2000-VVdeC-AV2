@@ -206,9 +206,10 @@ diff --git a/libavformat/riff.c b/libavformat/riff.c
      { AV_CODEC_ID_IMM4,         MKTAG('I', 'M', 'M', '4') },
 diff --git a/libavcodec/libdav2d.c b/libavcodec/libdav2d.c
 new file mode 100644
+index 00000000..15699783
 --- /dev/null
 +++ b/libavcodec/libdav2d.c
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,647 @@
 +/*
 + * Copyright (c) 2026 Antigravity / mpv-ac4 project
 + * Based on libdav1d.c:
@@ -264,6 +265,7 @@ new file mode 100644
 +    int draining_started;
 +    int64_t last_pts;
 +    int64_t last_duration;
++    int64_t nominal_duration;
 +} Libdav2dContext;
 +
 +static const enum AVPixelFormat pix_fmt[][3] = {
@@ -498,6 +500,7 @@ new file mode 100644
 +    dav2d->dovi.logctx = c;
 +    dav2d->last_pts = AV_NOPTS_VALUE;
 +    dav2d->last_duration = 1;
++    dav2d->nominal_duration = 0;
 +    dav2d->dovi.cfg.dv_profile = 10;
 +    sd = ff_get_coded_side_data(c, AV_PKT_DATA_DOVI_CONF);
 +    if (sd && sd->size >= sizeof(dav2d->dovi.cfg))
@@ -514,6 +517,7 @@ new file mode 100644
 +    dav2d->draining_started = 0;
 +    dav2d->last_pts = AV_NOPTS_VALUE;
 +    dav2d->last_duration = 1;
++    dav2d->nominal_duration = 0;
 +}
 +
 +static void libdav2d_data_free(const uint8_t *data, void *opaque)
@@ -657,7 +661,9 @@ new file mode 100644
 +    frame->linesize[2] = p->stride[1];
 +
 +    dav2d_get_event_flags(dav2d->c, &event_flags);
-+    if (c->pix_fmt == AV_PIX_FMT_NONE || event_flags & DAV2D_EVENT_FLAG_NEW_SEQUENCE)
++    if (p->seq_hdr && (c->pix_fmt == AV_PIX_FMT_NONE ||
++                       event_flags & DAV2D_EVENT_FLAG_NEW_SEQUENCE ||
++                       (p->ci && p->ci->timing_info_present)))
 +        libdav2d_init_params(c, p->seq_hdr, p->ci);
 +
 +    res = ff_decode_frame_props(c, frame);
@@ -686,17 +692,39 @@ new file mode 100644
 +
 +    pkt = (const AVPacket *)p->m.user_data.data;
 +    if (pkt) {
++        int64_t nominal_duration;
++
 +        res = ff_decode_frame_props_from_pkt(c, frame, pkt);
 +        if (res < 0)
 +            goto fail;
++
++        // A single AV2 packet can contain more than one display frame. Some
++        // containers, notably MP4, assign a duration for a packet group to
++        // every frame returned by dav2d. Keep the shortest packet duration
++        // observed as the per-frame candidate and use it only for exact
++        // multiples. This preserves rounded VFR durations such as 33/34 ms
++        // while correcting MP4's 1024-tick values to the 512-tick frame step.
++        if (pkt->duration > 0 &&
++            (!dav2d->nominal_duration || pkt->duration < dav2d->nominal_duration))
++            dav2d->nominal_duration = pkt->duration;
++        nominal_duration = dav2d->nominal_duration;
++        if (nominal_duration > 0 && frame->duration > nominal_duration &&
++            frame->duration % nominal_duration == 0)
++            frame->duration = nominal_duration;
++
 +        // Match the timestamp and packet metadata to the input packet. Some
 +        // AV2 streams carry packet timestamps in coding order, while dav2d
 +        // returns pictures in display order. Keep timestamps monotonic for
 +        // the decoded frame stream when the packet timestamp is repeated or
 +        // missing, instead of returning AV_NOPTS_VALUE to the caller.
 +        if (frame->pts == AV_NOPTS_VALUE ||
-+            (dav2d->last_pts != AV_NOPTS_VALUE && frame->pts <= dav2d->last_pts)) {
-+            int64_t step = frame->duration > 0 ? frame->duration : dav2d->last_duration;
++            (dav2d->last_pts != AV_NOPTS_VALUE && frame->pts <= dav2d->last_pts) ||
++            (nominal_duration > 0 && dav2d->last_pts != AV_NOPTS_VALUE &&
++             frame->pts > dav2d->last_pts &&
++             frame->pts - dav2d->last_pts > nominal_duration &&
++             (frame->pts - dav2d->last_pts) % nominal_duration == 0)) {
++            int64_t step = nominal_duration > 0 ? nominal_duration :
++                           (frame->duration > 0 ? frame->duration : dav2d->last_duration);
 +            if (step <= 0)
 +                step = 1;
 +            frame->pts = dav2d->last_pts == AV_NOPTS_VALUE ? 0 : dav2d->last_pts + step;
@@ -919,3 +947,25 @@ new file mode 100644
 +    PARSER_CODEC_LIST(AV_CODEC_ID_AV2),
 +    .parse = av2_parser_parse,
 +};
+diff --git a/libavformat/demux.c b/libavformat/demux.c
+index 99029d42..754ed436 100644
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -3003,6 +3003,17 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+ 
+     ff_rfps_calculate(ic);
+ 
++    /* AV2 packets may contain multiple display frames. For those streams the
++     * packet based average can describe the container cadence instead of the
++     * decoded picture rate. The timestamp analysis above provides the rate
++     * used by the decoder, so expose it as the average rate as well. */
++    for (unsigned i = 0; i < ic->nb_streams; i++) {
++        AVStream *const st = ic->streams[i];
++        if (st->codecpar->codec_id == AV_CODEC_ID_AV2 &&
++            st->r_frame_rate.num > 0 && st->r_frame_rate.den > 0)
++            st->avg_frame_rate = st->r_frame_rate;
++    }
++
+     for (unsigned i = 0; i < ic->nb_streams; i++) {
+         AVStream *const st  = ic->streams[i];
+         FFStream *const sti = ffstream(st);
