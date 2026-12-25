@@ -3341,10 +3341,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 av_frame_unref(frame);
                 goto done;
             }
-        } else {
-            ret = ff_get_buffer(avctx, frame, 0);
-            if (ret < 0)
-                goto done;
         }
     }
 
@@ -3403,6 +3399,15 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         goto done;
     }
 
+    /* Overlap CPU system-memory frame allocation with asynchronous GPU decode.
+     * On !use_hw && !sysmem_zc_xyz12, nvjpeg2kDecode writes into ctx->dev_buf[],
+     * so frame->data[] is untouched until after stream synchronization. */
+    if (!use_hw && !sysmem_zc_xyz12) {
+        ret = ff_get_buffer(avctx, frame, 0);
+        if (ret < 0)
+            goto done;
+    }
+
     if (use_hw && sample_shift) {
         for (uint32_t c = 0; c < ncomp; c++) {
             CUdeviceptr base = (CUdeviceptr)(uintptr_t)pixel_data[c];
@@ -3457,8 +3462,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         }
         set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
     }
-    int sysmem_single_sync = !use_hw &&
-                             !(avctx->active_thread_type & FF_THREAD_FRAME);
+    int sysmem_single_sync = !use_hw;
     if (!sysmem_single_sync) {
         if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
             ctx->fn.EventSynchronize) {

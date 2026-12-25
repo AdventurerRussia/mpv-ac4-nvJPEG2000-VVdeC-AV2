@@ -276,10 +276,10 @@ index 00000000..44fb5352
 +#endif /* AVCODEC_NVJPEG2K_LOADER_H */
 diff --git a/libavcodec/nvjpeg2kdec.c b/libavcodec/nvjpeg2kdec.c
 new file mode 100644
-index 00000000..0367c186
+index 00000000..0e889b3f
 --- /dev/null
 +++ b/libavcodec/nvjpeg2kdec.c
-@@ -0,0 +1,4050 @@
+@@ -0,0 +1,4054 @@
 +/*
 + * JPEG 2000 decoder using NVIDIA nvJPEG2000 GPU library (dynamic loading)
 + *
@@ -3623,10 +3623,6 @@ index 00000000..0367c186
 +                av_frame_unref(frame);
 +                goto done;
 +            }
-+        } else {
-+            ret = ff_get_buffer(avctx, frame, 0);
-+            if (ret < 0)
-+                goto done;
 +        }
 +    }
 +
@@ -3685,6 +3681,15 @@ index 00000000..0367c186
 +        goto done;
 +    }
 +
++    /* Overlap CPU system-memory frame allocation with asynchronous GPU decode.
++     * On !use_hw && !sysmem_zc_xyz12, nvjpeg2kDecode writes into ctx->dev_buf[],
++     * so frame->data[] is untouched until after stream synchronization. */
++    if (!use_hw && !sysmem_zc_xyz12) {
++        ret = ff_get_buffer(avctx, frame, 0);
++        if (ret < 0)
++            goto done;
++    }
++
 +    if (use_hw && sample_shift) {
 +        for (uint32_t c = 0; c < ncomp; c++) {
 +            CUdeviceptr base = (CUdeviceptr)(uintptr_t)pixel_data[c];
@@ -3739,8 +3744,7 @@ index 00000000..0367c186
 +        }
 +        set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
 +    }
-+    int sysmem_single_sync = !use_hw &&
-+                             !(avctx->active_thread_type & FF_THREAD_FRAME);
++    int sysmem_single_sync = !use_hw;
 +    if (!sysmem_single_sync) {
 +        if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
 +            ctx->fn.EventSynchronize) {
@@ -4416,10 +4420,10 @@ index cbad434f..de73147b 100644
  #include "pixfmt.h"
 diff --git a/libavcodec/nvjpeg2k_pack.h b/libavcodec/nvjpeg2k_pack.h
 new file mode 100644
-index 00000000..c25d8e1a
+index 00000000..76e1c761
 --- /dev/null
 +++ b/libavcodec/nvjpeg2k_pack.h
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,460 @@
 +/*
 + * Internal sample packing helpers for the nvJPEG2000 decoder.
 + *
@@ -4661,6 +4665,11 @@ index 00000000..c25d8e1a
 +    return 0;
 +}
 +
++static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
++                                          const uint8_t *src, ptrdiff_t src_stride,
++                                          size_t row_bytes, uint32_t height,
++                                          int cpu_flags);
++
 +static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
 +                                           const void *src, size_t src_pitch,
 +                                           int bpp, int dst_b, uint32_t width,
@@ -4674,10 +4683,9 @@ index 00000000..c25d8e1a
 +    if (shift >= 32 || shift <= -32)
 +        return -1;
 +    if (shift == 0) {
-+        for (uint32_t y = 0; y < height; y++)
-+            memcpy(dst + (size_t)y * dst_stride,
-+                   (const uint8_t *)src + (size_t)y * src_pitch,
-+                   (size_t)width * dst_b);
++        nvjpeg2k_copy_plane_nt(dst, (ptrdiff_t)dst_stride,
++                               (const uint8_t *)src, (ptrdiff_t)src_pitch,
++                               (size_t)width * dst_b, height, cpu_flags);
 +        return 0;
 +    }
 +
