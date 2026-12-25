@@ -46,7 +46,7 @@ index 9037399..a6046ba 100644
  android_media_ndk = get_option('android-media-ndk').require(
      features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
 diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
-index 3995f46..ee370a0 100644
+index 3995f46..c322f08 100644
 --- a/video/out/hwdec/hwdec_cuda.c
 +++ b/video/out/hwdec/hwdec_cuda.c
 @@ -28,13 +28,17 @@
@@ -116,7 +116,7 @@ index 3995f46..ee370a0 100644
  
      return -1;
  }
-@@ -165,6 +173,65 @@ static void cuda_uninit(struct ra_hwdec *hw)
+@@ -165,6 +173,79 @@ static void cuda_uninit(struct ra_hwdec *hw)
  #undef CHECK_CU
  #define CHECK_CU(x) check_cu((mapper)->owner, (x), #x)
  
@@ -154,13 +154,27 @@ index 3995f46..ee370a0 100644
 +    struct cuda_mapper_priv *p = mapper->priv;
 +    struct cuda_hw_priv *p_owner = mapper->owner->priv;
 +    CudaFunctions *cu = p_owner->cu;
-+    size_t pitch = (size_t)mapper->dst_params.w * 8;
-+    size_t size = pitch * (size_t)mapper->dst_params.h;
++    size_t pitch, size;
++
++    if (mapper->dst_params.w <= 0 || mapper->dst_params.h <= 0 ||
++        (size_t)mapper->dst_params.w > SIZE_MAX / 8u)
++    {
++        MP_ERR(mapper, "Invalid CUDA XYZ12 dimensions (%dx%d).\n",
++               mapper->dst_params.w, mapper->dst_params.h);
++        return -1;
++    }
++    pitch = (size_t)mapper->dst_params.w * 8u;
++    if (pitch > SIZE_MAX / (size_t)mapper->dst_params.h) {
++        MP_ERR(mapper, "CUDA XYZ12 staging buffer size overflows.\n");
++        return -1;
++    }
++    size = pitch * (size_t)mapper->dst_params.h;
 +
 +    if (!cu->cuModuleLoadData || !cu->cuModuleGetFunction ||
-+        !cu->cuMemAlloc || !cu->cuModuleUnload || !cu->cuMemFree)
++        !cu->cuMemAlloc || !cu->cuModuleUnload || !cu->cuMemFree ||
++        !cu->cuLaunchKernel)
 +    {
-+        MP_ERR(mapper, "CUDA XYZ12 presentation needs CUDA module and memory APIs.\n");
++        MP_ERR(mapper, "CUDA XYZ12 presentation needs CUDA module, launch, and memory APIs.\n");
 +        return -1;
 +    }
 +
@@ -182,7 +196,7 @@ index 3995f46..ee370a0 100644
  static int mapper_init(struct ra_hwdec_mapper *mapper)
  {
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
-@@ -177,14 +244,28 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+@@ -177,14 +258,28 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
  
      int imgfmt = mapper->src_params.hw_subfmt;
      mapper->dst_params = mapper->src_params;
@@ -214,7 +228,7 @@ index 3995f46..ee370a0 100644
          return -1;
      }
  
-@@ -192,6 +273,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+@@ -192,6 +287,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
      if (ret < 0)
          return ret;
  
@@ -227,7 +241,7 @@ index 3995f46..ee370a0 100644
      for (int n = 0; n < desc.num_planes; n++) {
          if (!p_owner->ext_init(mapper, desc.planes[n], n)) {
              ret = -1;
-@@ -214,13 +301,26 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
+@@ -214,13 +315,26 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
  
@@ -258,7 +272,7 @@ index 3995f46..ee370a0 100644
  }
  
  static void mapper_unmap(struct ra_hwdec_mapper *mapper)
-@@ -233,52 +333,99 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+@@ -233,52 +347,103 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
@@ -281,14 +295,18 @@ index 3995f46..ee370a0 100644
 +        } else {
 +            CUdeviceptr src = (CUdeviceptr)(uintptr_t)mapper->src->planes[0];
 +            CUdeviceptr dst = p->xyz12_buffer;
-+            uint64_t src_pitch = (uint64_t)mapper->src->stride[0];
-+            uint64_t dst_pitch = (uint64_t)mapper->dst_params.w * 8;
++            ptrdiff_t raw_src_pitch = mapper->src->stride[0];
 +            uint32_t width = mapper->dst_params.w;
 +            uint32_t height = mapper->dst_params.h;
++            uint64_t src_pitch = (uint64_t)raw_src_pitch;
++            uint64_t dst_pitch = (uint64_t)width * 8;
 +            void *params[] = { &src, &src_pitch, &dst, &dst_pitch,
 +                               &width, &height };
 +
-+            if (!src || !dst || dst_pitch * height > p->xyz12_buffer_size) {
++            if (!src || !dst || raw_src_pitch <= 0 ||
++                (size_t)raw_src_pitch < (size_t)width * 6u ||
++                ((size_t)raw_src_pitch & 1u) != 0 ||
++                dst_pitch * height > p->xyz12_buffer_size) {
 +                MP_ERR(mapper, "Invalid CUDA XYZ12 conversion buffers.\n");
 +                ret = -1;
 +            } else {
@@ -370,10 +388,10 @@ index 3995f46..ee370a0 100644
      }
 -    if (p_owner->do_full_sync)
 -        CHECK_CU(cu->cuStreamSynchronize(0));
--
+ 
 -    // fall through
 - error:
- 
+-
 -    // Regardless of success or failure, we no longer need the source image,
 -    // because this hwdec makes an explicit memcpy into the mapper textures
 +    // A failure on a later plane can leave earlier copies in flight.
@@ -441,10 +459,10 @@ index d63f0ce..7c2587f 100644
  int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func);
 diff --git a/video/out/hwdec/hwdec_cuda_d3d11.c b/video/out/hwdec/hwdec_cuda_d3d11.c
 new file mode 100644
-index 0000000..a384034
+index 0000000..864244e
 --- /dev/null
 +++ b/video/out/hwdec/hwdec_cuda_d3d11.c
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,250 @@
 +/*
 + * Copyright (c) 2026
 + *
@@ -642,7 +660,9 @@ index 0000000..a384034
 +    if (!device)
 +        return false;
 +
-+    if (!cu->cuD3D11GetDevices || !cu->cuGraphicsD3D11RegisterResource) {
++    if (!cu->cuD3D11GetDevices || !cu->cuGraphicsD3D11RegisterResource ||
++        !cu->cuGraphicsUnregisterResource || !cu->cuGraphicsMapResources ||
++        !cu->cuGraphicsUnmapResources || !cu->cuGraphicsSubResourceGetMappedArray) {
 +        MP_VERBOSE(hw, "CUDA D3D11 interop symbols are unavailable.\n");
 +        ID3D11Device_Release(device);
 +        return false;

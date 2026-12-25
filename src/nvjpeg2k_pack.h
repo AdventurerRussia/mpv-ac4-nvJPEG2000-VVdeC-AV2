@@ -239,16 +239,28 @@ static inline int nvjpeg2k_pack_simd_mode(int cpu_flags)
     return 0;
 }
 
+static inline void nvjpeg2k_sfence(void)
+{
+#if defined(NVJPEG2K_PACK_X86_SIMD) && !defined(NVJPEG2K_PACK_FORCE_SCALAR)
+    _mm_sfence();
+#endif
+}
+
+static inline int nvjpeg2k_copy_plane_nt_nofence(uint8_t *dst, ptrdiff_t dst_stride,
+                                                 const uint8_t *src, ptrdiff_t src_stride,
+                                                 size_t row_bytes, uint32_t height,
+                                                 int cpu_flags);
+
 static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
                                           const uint8_t *src, ptrdiff_t src_stride,
                                           size_t row_bytes, uint32_t height,
                                           int cpu_flags);
 
-static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
-                                           const void *src, size_t src_pitch,
-                                           int bpp, int dst_b, uint32_t width,
-                                           uint32_t height, int depth, int prec,
-                                           int cpu_flags)
+static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
+                                                   const void *src, size_t src_pitch,
+                                                   int bpp, int dst_b, uint32_t width,
+                                                   uint32_t height, int depth, int prec,
+                                                   int cpu_flags, int *used_nt)
 {
     const int shift = depth - prec;
     const uint32_t mask = nvjpeg2k_pack_mask(prec);
@@ -257,9 +269,11 @@ static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
     if (shift >= 32 || shift <= -32)
         return -1;
     if (shift == 0) {
-        nvjpeg2k_copy_plane_nt(dst, (ptrdiff_t)dst_stride,
-                               (const uint8_t *)src, (ptrdiff_t)src_pitch,
-                               (size_t)width * dst_b, height, cpu_flags);
+        if (nvjpeg2k_copy_plane_nt_nofence(dst, (ptrdiff_t)dst_stride,
+                                           (const uint8_t *)src, (ptrdiff_t)src_pitch,
+                                           (size_t)width * dst_b, height, cpu_flags) &&
+            used_nt)
+            *used_nt = 1;
         return 0;
     }
 
@@ -302,6 +316,21 @@ static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
         }
     }
     return 0;
+}
+
+static inline int nvjpeg2k_pack_plane_data(uint8_t *dst, int dst_stride,
+                                           const void *src, size_t src_pitch,
+                                           int bpp, int dst_b, uint32_t width,
+                                           uint32_t height, int depth, int prec,
+                                           int cpu_flags)
+{
+    int used_nt = 0;
+    int ret = nvjpeg2k_pack_plane_data_nofence(dst, dst_stride, src, src_pitch,
+                                               bpp, dst_b, width, height,
+                                               depth, prec, cpu_flags, &used_nt);
+    if (used_nt)
+        nvjpeg2k_sfence();
+    return ret;
 }
 
 static inline int nvjpeg2k_pack_xyz12le(uint8_t *dst, int dst_stride,
@@ -432,10 +461,10 @@ nvjpeg2k_copy_row_nt_avx2(uint8_t *dst, const uint8_t *src, size_t nbytes)
 }
 #endif
 
-static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
-                                          const uint8_t *src, ptrdiff_t src_stride,
-                                          size_t row_bytes, uint32_t height,
-                                          int cpu_flags)
+static inline int nvjpeg2k_copy_plane_nt_nofence(uint8_t *dst, ptrdiff_t dst_stride,
+                                                 const uint8_t *src, ptrdiff_t src_stride,
+                                                 size_t row_bytes, uint32_t height,
+                                                 int cpu_flags)
 {
 #if defined(NVJPEG2K_PACK_X86_SIMD) && !defined(NVJPEG2K_PACK_FORCE_SCALAR)
     if ((cpu_flags & AV_CPU_FLAG_AVX2) && row_bytes >= 128u) {
@@ -444,8 +473,7 @@ static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
                                       src + (ptrdiff_t)y * src_stride,
                                       row_bytes);
         }
-        _mm_sfence();
-        return;
+        return 1;
     }
 #else
     (void)cpu_flags;
@@ -455,6 +483,17 @@ static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
                src + (ptrdiff_t)y * src_stride,
                row_bytes);
     }
+    return 0;
+}
+
+static inline void nvjpeg2k_copy_plane_nt(uint8_t *dst, ptrdiff_t dst_stride,
+                                          const uint8_t *src, ptrdiff_t src_stride,
+                                          size_t row_bytes, uint32_t height,
+                                          int cpu_flags)
+{
+    if (nvjpeg2k_copy_plane_nt_nofence(dst, dst_stride, src, src_stride,
+                                       row_bytes, height, cpu_flags))
+        nvjpeg2k_sfence();
 }
 
 #endif

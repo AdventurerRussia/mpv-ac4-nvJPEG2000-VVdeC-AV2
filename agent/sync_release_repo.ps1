@@ -234,6 +234,7 @@ $testSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests')
     Sort-Object Name | ForEach-Object { 'tests/' + $_.Name })
 $helperSourceFiles = @($agentSourceNames | ForEach-Object { 'agent/' + $_ })
 if (-not ($testSourceFiles -contains 'tests/test_t63_jp2_resolution.c') -or
+    -not ($testSourceFiles -contains 'tests/test_t69_pinned_frame_pool.c') -or
     -not ($testSourceFiles -contains 'tests/test_jpeg2000_color_precision.py') -or
     -not ($testSourceFiles -contains 'tests/test_release_source_guard.ps1') -or
     -not ($testSourceFiles -contains 'tests/test_release_payload_guard.py') -or

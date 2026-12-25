@@ -119,7 +119,6 @@ typedef struct NVJPEG2KPinnedFrameLease {
 typedef struct NVJPEG2KThreadState {
     /* State that affects future frames must survive per-worker context copies. */
     AVMutex mutex;
-    AVMutex dtoh_mutex;
     NVJPEG2KStreamSignature unsupported_sig;
     int has_unsupported_sig;
     int force_sw;
@@ -370,7 +369,7 @@ static const char nvjpeg2k_xyz12_ptx[] =
     "and.b64 %rd20,%rd18,0xffff000000000000; or.b64 %rd22,%rd22,%rd20;\n"
     "st.global.u64 [%rd11],%rd19; st.global.u64 [%rd11+8],%rd21; st.global.u64 [%rd11+16],%rd22;\n"
     "bra DONE;\n"
-    "TAIL: mov.u32 %r8,0;\n"
+    "TAIL:\n"
     "LOOP: ld.global.u16 %r9,[%rd13]; ld.global.u16 %r10,[%rd14]; ld.global.u16 %r11,[%rd15];\n"
     "and.b32 %r9,%r9,4095; shl.b32 %r9,%r9,4;\n"
     "and.b32 %r10,%r10,4095; shl.b32 %r10,%r10,4;\n"
@@ -800,7 +799,6 @@ static void nvjpeg2k_thread_state_free(void *opaque, uint8_t *data)
     (void)opaque;
     av_buffer_unref(&state->pinned_frame_pool_ref);
     ff_mutex_destroy(&state->mutex);
-    ff_mutex_destroy(&state->dtoh_mutex);
     av_free(state);
 }
 
@@ -814,18 +812,12 @@ static int nvjpeg2k_thread_state_init(NVJPEG2KContext *ctx)
         av_free(state);
         return AVERROR_EXTERNAL;
     }
-    if (ff_mutex_init(&state->dtoh_mutex, NULL)) {
-        ff_mutex_destroy(&state->mutex);
-        av_free(state);
-        return AVERROR_EXTERNAL;
-    }
     atomic_init(&state->decode_gate, 0);
     atomic_init(&state->system_memory_output, 0);
     ctx->thread_state_ref = av_buffer_create((uint8_t *)state, sizeof(*state),
                                              nvjpeg2k_thread_state_free, NULL, 0);
     if (!ctx->thread_state_ref) {
         ff_mutex_destroy(&state->mutex);
-        ff_mutex_destroy(&state->dtoh_mutex);
         av_free(state);
         return AVERROR(ENOMEM);
     }
@@ -2493,7 +2485,8 @@ static int sw_fallback(AVCodecContext *avctx, NVJPEG2KContext *ctx,
 
 static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
                       int plane, const void *src, size_t src_pitch, int bpp,
-                      uint32_t W, uint32_t H, int prec, int normalize)
+                      uint32_t W, uint32_t H, int prec, int normalize,
+                      int *used_nt)
 {
     int pw, ph, depth, dst_b, cw = 0, ch = 0;
     uint8_t *dst;
@@ -2531,8 +2524,9 @@ static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
         }
         ret = 0;
     } else {
-        ret = nvjpeg2k_pack_plane_data(dst, dstride, src, src_pitch, bpp, dst_b,
-                                       W, H, depth, prec, av_get_cpu_flags());
+        ret = nvjpeg2k_pack_plane_data_nofence(dst, dstride, src, src_pitch, bpp, dst_b,
+                                               W, H, depth, prec, av_get_cpu_flags(),
+                                               used_nt);
     }
     return ret < 0 ? AVERROR_PATCHWELCOME : 0;
 }
@@ -2581,6 +2575,7 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
         return 0;
     }
 
+    int used_nt = 0;
     for (uint32_t c = 0; c < ncomp; c++) {
         ret = pack_plane(desc, frame, plane_map[c], ctx->host_buf[c],
                          ctx->dev_pitch[c], bpp,
@@ -2588,10 +2583,15 @@ static int pack_frame(AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *fram
                          comp[c].precision,
                          ((ncomp == 1 || (desc->flags & AV_PIX_FMT_FLAG_RGB)) &&
                           avctx->color_range != AVCOL_RANGE_MPEG) ||
-                         (ncomp == 4 && c == 3));
-        if (ret < 0)
+                         (ncomp == 4 && c == 3), &used_nt);
+        if (ret < 0) {
+            if (used_nt)
+                nvjpeg2k_sfence();
             return ret;
+        }
     }
+    if (used_nt)
+        nvjpeg2k_sfence();
     set_color_metadata(avctx, frame, desc, col, jp2_cs, ncomp);
     return 0;
 }
@@ -2961,7 +2961,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     ctx->setup_finished = 0;
     ctx->late_fallback_frame = 0;
     *got_frame = 0;
-    if (!avpkt->size)
+    if (!avpkt->data || avpkt->size <= 0)
         return 0;
 
     parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off,
@@ -3269,9 +3269,22 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     } else if (pix_fmt == AV_PIX_FMT_XYZ12LE && prepare_xyz12_pack_kernel(avctx, ctx)) {
         uint32_t pw = comp_info[0].component_width;
         uint32_t ph = comp_info[0].component_height;
-        size_t packed_row = (size_t)pw * 6;
-        size_t packed_pitch = (packed_row + 255u) & ~(size_t)255;
-        size_t packed_total = packed_pitch * (size_t)ph;
+        size_t packed_row = 0, packed_pitch = 0, packed_total = 0;
+        if (!pw || !ph || (size_t)pw > SIZE_MAX / 6u) {
+            ret = AVERROR(ENOMEM);
+            goto done;
+        }
+        packed_row = (size_t)pw * 6u;
+        if (packed_row > SIZE_MAX - 255u) {
+            ret = AVERROR(ENOMEM);
+            goto done;
+        }
+        packed_pitch = (packed_row + 255u) & ~(size_t)255u;
+        if (packed_pitch > SIZE_MAX / (size_t)ph) {
+            ret = AVERROR(ENOMEM);
+            goto done;
+        }
+        packed_total = packed_pitch * (size_t)ph;
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
         if (ret < 0)
             goto done;
@@ -3327,21 +3340,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     if (!use_hw) {
         avctx->pix_fmt = pix_fmt;
         avctx->bits_per_raw_sample = prec;
-        if (sysmem_zc_xyz12) {
-            frame->width = (int)comp_info[0].component_width;
-            frame->height = (int)comp_info[0].component_height;
-            frame->format = pix_fmt;
-            frame->data[0] = (uint8_t *)zc_host_ptr;
-            frame->linesize[0] = (int)ctx->sysmem_packed_pitch;
-            frame->buf[0] = zc_buf_ref;
-            frame->extended_data = frame->data;
-            zc_buf_ref = NULL;
-            ret = ff_decode_frame_props(avctx, frame);
-            if (ret < 0) {
-                av_frame_unref(frame);
-                goto done;
-            }
-        }
     }
 
     for (uint32_t c = 0; c < ncomp; c++) {
@@ -3350,8 +3348,21 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
             pitch_arr[c] = ctx->dev_pitch[c];
         } else if (use_hw) {
+            int ls = frame->linesize[plane_map[c]];
+            size_t min_row = (size_t)comp_info[c].component_width * (size_t)bpp;
+            if (!frame->data[plane_map[c]] || ls <= 0 ||
+                (size_t)ls < min_row || ((size_t)ls % (size_t)bpp) != 0) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: CUDA frame plane %u pitch %d violates SDK alignment "
+                       "(min_row=%zu, bpp=%d), falling back to software\n",
+                       c, ls, min_row, bpp);
+                av_frame_unref(frame);
+                fallback = 1;
+                sticky = 0;
+                goto done;
+            }
             pixel_data[c] = frame->data[plane_map[c]];
-            pitch_arr[c] = frame->linesize[plane_map[c]];
+            pitch_arr[c] = (size_t)ls;
         } else {
             pixel_data[c] = (void *)(uintptr_t)ctx->dev_buf[c];
             pitch_arr[c] = ctx->dev_pitch[c];
@@ -3406,6 +3417,20 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         ret = ff_get_buffer(avctx, frame, 0);
         if (ret < 0)
             goto done;
+    } else if (!use_hw && sysmem_zc_xyz12) {
+        frame->width = (int)comp_info[0].component_width;
+        frame->height = (int)comp_info[0].component_height;
+        frame->format = pix_fmt;
+        frame->data[0] = (uint8_t *)zc_host_ptr;
+        frame->linesize[0] = (int)ctx->sysmem_packed_pitch;
+        frame->buf[0] = zc_buf_ref;
+        frame->extended_data = frame->data;
+        zc_buf_ref = NULL;
+        ret = ff_decode_frame_props(avctx, frame);
+        if (ret < 0) {
+            av_frame_unref(frame);
+            goto done;
+        }
     }
 
     if (use_hw && sample_shift) {
@@ -3502,8 +3527,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             size_t total = ctx->sysmem_packed_pitch * comp_info[0].component_height;
             void *dst_host = sysmem_zc_xyz12 ? frame->data[0] : ctx->sysmem_packed_host;
             NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
-            if (tstate && !sysmem_single_sync)
-                ff_mutex_lock(&tstate->dtoh_mutex);
             cr = ctx->fn.MemcpyDtoHAsync(dst_host, ctx->sysmem_packed_dev,
                                          total, ctx->cuda_stream);
             if (cr == CUDA_SUCCESS) {
@@ -3518,8 +3541,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                     cr = ctx->fn.CtxSynchronize();
                 }
             }
-            if (tstate && !sysmem_single_sync)
-                ff_mutex_unlock(&tstate->dtoh_mutex);
             if (cr != CUDA_SUCCESS) {
                 av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: deferred XYZ12 DtoH failed (%d)\n", (int)cr);
                 nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
@@ -3533,11 +3554,9 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 ret = AVERROR_EXTERNAL;
                 goto done;
             }
-            if (sysmem_single_sync) {
-                decode_pending = 0;
-                av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
-                decode_interval_open = 0;
-            }
+            decode_pending = 0;
+            av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+            decode_interval_open = 0;
             ctx->dtoh_calls++;
             ctx->dtoh_bytes += total;
             if (sysmem_zc_xyz12) {
@@ -3553,9 +3572,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             set_dcp_color_metadata(frame);
             ret = 0;
         } else {
-            NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
-            if (tstate && !sysmem_single_sync)
-                ff_mutex_lock(&tstate->dtoh_mutex);
             cr = CUDA_SUCCESS;
             for (uint32_t c = 0; c < ncomp; c++) {
                 size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
@@ -3578,19 +3594,15 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                     cr = ctx->fn.CtxSynchronize();
                 }
             }
-            if (tstate && !sysmem_single_sync)
-                ff_mutex_unlock(&tstate->dtoh_mutex);
             if (cr != CUDA_SUCCESS) {
                 av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: deferred planar DtoH failed (%d)\n", (int)cr);
                 nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
                 ret = AVERROR_EXTERNAL;
                 goto done;
             }
-            if (sysmem_single_sync) {
-                decode_pending = 0;
-                av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
-                decode_interval_open = 0;
-            }
+            decode_pending = 0;
+            av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+            decode_interval_open = 0;
             ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
                              comp_info, bpp, col, jp2_cs);
         }

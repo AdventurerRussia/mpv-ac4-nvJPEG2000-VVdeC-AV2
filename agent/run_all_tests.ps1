@@ -66,7 +66,9 @@ if ($Only) {
 }
 $targeted = $requestedIds.Count -gt 0
 
-$allTestFiles = @(Get-ChildItem "R:\tests\test_t*.c" -File | Sort-Object Name)
+$allTestFiles = @(Get-ChildItem "R:\tests\test_t*.c" -File |
+    Where-Object { $_.BaseName -ne 'test_t71_cuda_d3d11_defects' } |
+    Sort-Object Name)
 $seen = @{}
 foreach ($src in $allTestFiles) {
     if ($src.BaseName -notmatch '^test_t(\d{2})_\w+$') { throw "Invalid test source name: $($src.Name)" }
@@ -109,6 +111,7 @@ $integrationMap = @{
     'T62' = 'test_t62_rgb_bt709_auto'
     'T67' = 'test_t67_ffmpeg_patch_chain'
     'T68' = 'test_t68_release_guards'
+    'T71' = 'test_t71_cuda_d3d11_defects'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -181,6 +184,8 @@ try {
                 } elseif ($id -eq 69) {
                     $flags += ' -I/r/install/include'
                     $libraries = '-L/r/install/lib -lavutil'
+                } elseif ($id -eq 70) {
+                    $flags += ' -I/r/src/ffmpeg-upstream/libavcodec'
                 }
                 $compileCmd = "gcc -O2 -UNDEBUG $flags /r/tests/$($src.Name) $libraries -o $buildPath"
                 $compileArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $msys, ('"' + $compileCmd + '"'))
@@ -240,7 +245,7 @@ $integrationTests = @(
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
-    'test_t30_codec_matrix'
+    'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects'
 )
 if ($targeted) {
     $integrationTests = @($integrationTests | Where-Object {
