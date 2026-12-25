@@ -85,6 +85,51 @@ if ($Version) {
     }
 }
 
+# Resolve the remote tag source before validating release-note metadata. A
+# requested overwrite must fail on a tag/source mismatch before any other
+# release metadata can obscure the reason for refusing the operation. This
+# check is deliberately skipped for DryRun so DryRun remains local-only.
+if ($Version -and -not $DryRun) {
+    $safeDirectory = "safe.directory=$releaseGitRoot"
+    $remoteMain = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' 'origin' 'refs/heads/main' 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to verify origin/main before creating the release.'
+    }
+    $remoteMainHash = if ($remoteMain.Count -gt 0) { ($remoteMain[0] -split '\s+')[0] } else { '' }
+
+    $tagRefs = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' '--tags' 'origin' "refs/tags/$TagName" "refs/tags/$TagName^{}" 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to verify the remote tag $TagName."
+    }
+    $remoteTagObject = ''
+    $remoteTagCommit = ''
+    foreach ($row in $tagRefs) {
+        $parts = $row.ToString() -split '\s+'
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[1] -eq "refs/tags/$TagName^{}") {
+            $remoteTagCommit = $parts[0]
+            break
+        }
+        if ($parts[1] -eq "refs/tags/$TagName") {
+            $remoteTagObject = $parts[0]
+        }
+    }
+    if (-not $remoteTagCommit) {
+        $remoteTagCommit = $remoteTagObject
+    }
+    if ($remoteTagCommit) {
+        if ($remoteTagCommit -ne $sourceHead) {
+            throw "Existing tag $TagName points to $remoteTagCommit, not current HEAD $sourceHead. Use a new version; overwriting this release would misrepresent its source."
+        }
+        $targetCommitish = $remoteTagCommit
+    } elseif ($remoteMainHash -ne $sourceHead) {
+        throw "No remote tag exists, and release source HEAD $sourceHead does not match origin/main $remoteMainHash. Push the reviewed main commit before creating the release."
+    }
+    if ($targetCommitish -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Unable to resolve the release source commit for $TagName."
+    }
+}
+
 if (-not $ZipPath -and $Version) {
     $ZipPath = "R:\release_assets\MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
 }
@@ -163,48 +208,10 @@ if ($DryRun) {
     return
 }
 
-if ($Version) {
-    $safeDirectory = "safe.directory=$releaseGitRoot"
-    $remoteMain = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' 'origin' 'refs/heads/main' 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to verify origin/main before creating the release.'
-    }
-    $remoteMainHash = if ($remoteMain.Count -gt 0) { ($remoteMain[0] -split '\s+')[0] } else { '' }
-
-    $tagRefs = @(& git '-c' $safeDirectory '-C' $releaseGitRoot 'ls-remote' '--tags' 'origin' "refs/tags/$TagName" "refs/tags/$TagName^{}" 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to verify the remote tag $TagName."
-    }
-    $remoteTagObject = ''
-    $remoteTagCommit = ''
-    foreach ($row in $tagRefs) {
-        $parts = $row.ToString() -split '\s+'
-        if ($parts.Count -lt 2) { continue }
-        if ($parts[1] -eq "refs/tags/$TagName^{}") {
-            $remoteTagCommit = $parts[0]
-            break
-        }
-        if ($parts[1] -eq "refs/tags/$TagName") {
-            $remoteTagObject = $parts[0]
-        }
-    }
-    if (-not $remoteTagCommit) {
-        $remoteTagCommit = $remoteTagObject
-    }
-    if ($remoteTagCommit) {
-        if ($remoteTagCommit -ne $sourceHead) {
-            throw "Existing tag $TagName points to $remoteTagCommit, not current HEAD $sourceHead. Use a new version; overwriting this release would misrepresent its source."
-        }
-        $targetCommitish = $remoteTagCommit
-    } elseif ($remoteMainHash -ne $sourceHead) {
-        throw "No remote tag exists, and release source HEAD $sourceHead does not match origin/main $remoteMainHash. Push the reviewed main commit before creating the release."
-    }
-    if ($targetCommitish -notmatch '^[0-9a-fA-F]{40}$') {
-        throw "Unable to resolve the release source commit for $TagName."
-    }
-    $payloadObject.target_commitish = $targetCommitish
-    $payload = $payloadObject | ConvertTo-Json -Depth 4
-    $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+$payloadObject.target_commitish = $targetCommitish
+$payload = $payloadObject | ConvertTo-Json -Depth 4
+$payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+if ($Version -and -not $DryRun) {
     Write-Host ("Verified release tag source: {0} -> {1}." -f $TagName, $targetCommitish) -ForegroundColor Green
 }
 
