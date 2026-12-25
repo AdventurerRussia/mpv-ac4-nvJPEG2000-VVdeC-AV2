@@ -204,18 +204,27 @@ if (Test-Path -LiteralPath $mpvExe -PathType Leaf) {
     })) $false
 }
 
+$strayTestExes = @(Get-ChildItem -LiteralPath 'R:\tests' -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+Add-Check 'no stray test EXEs in R:\tests' ($strayTestExes.Count -eq 0) ($(if ($strayTestExes.Count -eq 0) {
+    '0 .exe files in R:\tests'
+} else {
+    "$($strayTestExes.Count) stray .exe file(s) in R:\tests (cache belongs in R:\tmp\test-bin-cache)"
+})) $false
+
+$binCache = 'R:\tmp\test-bin-cache'
 $staleTests = @()
-foreach ($source in @(Get-ChildItem -LiteralPath 'R:\tests' -Filter 'test_t*.c' -File -ErrorAction SilentlyContinue)) {
-    $exe = [IO.Path]::ChangeExtension($source.FullName, '.exe')
+foreach ($source in @(Get-ChildItem -LiteralPath 'R:\tests' -Filter 'test_t*.c' -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.BaseName -ne 'test_t71_cuda_d3d11_defects' })) {
+    $exe = Join-Path $binCache ($source.BaseName + '.exe')
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
         $source.LastWriteTimeUtc -gt (Get-Item -LiteralPath $exe -Force).LastWriteTimeUtc) {
         $staleTests += $source.BaseName
     }
 }
 Add-Check 'compiled C test cache' ($staleTests.Count -eq 0) ($(if ($staleTests.Count -eq 0) {
-    'all C test binaries are current'
+    "all C test binaries are current in $binCache"
 } else {
-    "$($staleTests.Count) stale/missing C test binary(ies): $($staleTests -join ', ')"
+    "$($staleTests.Count) stale/missing C test binary(ies) in $binCache (auto-compiled on next run)"
 })) $false
 
 $passedCount = @($checks | Where-Object { $_.Passed }).Count

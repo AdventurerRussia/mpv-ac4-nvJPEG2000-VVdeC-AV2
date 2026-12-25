@@ -3,6 +3,7 @@
 Run with the project's Windows Python. Requires OpenJPEG tools, the installed
 FFmpeg runtime, an NVIDIA GPU and nvJPEG2000. Exit 1 demonstrates the bug.
 """
+import concurrent.futures
 from pathlib import Path
 import subprocess
 import struct
@@ -29,29 +30,31 @@ def main():
     failures = 0
     with tempfile.TemporaryDirectory(prefix='jpeg2000-low-precision-', dir=ROOT / 'tmp') as name:
         work = Path(name)
-        # Cover each precision and the native output depth selected by FFmpeg.
-        for precision in range(1, 17):
+
+        def check_gpu_precision(precision):
+            case_dir = work / f'gpu-{precision}'
+            case_dir.mkdir(exist_ok=True)
+            local_fails = 0
+            lines = []
             maximum = (1 << precision) - 1
             output_depth = 8 if precision <= 8 else 10 if precision <= 10 else 12 if precision <= 12 else 16
             output_format = {8: 'gray', 10: 'gray10le', 12: 'gray12le', 16: 'gray16le'}[output_depth]
             values = [0, maximum, 1, maximum // 3, maximum // 2, maximum - 1]
             values = (values * 683)[:4096]
             pixels = bytes(values) if precision <= 8 else struct.pack('>4096H', *values)
-            raw, encoded, reference = (work / f'test.{suffix}' for suffix in ('raw', 'j2k', 'pgm'))
+            raw, encoded, reference = (case_dir / f'test.{suffix}' for suffix in ('raw', 'j2k', 'pgm'))
             raw.write_bytes(pixels)
             run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-F',
                  f'64,64,1,{precision},u'])
             stream = encoded.read_bytes()
             assert (stream[stream.index(b'\xff\x51') + 40] & 127) + 1 == precision
             run([DECOMPRESS, '-i', encoded, '-o', reference])
-            # OpenJPEG writes a PGM with its true maxval and unscaled samples.
             pgm = reference.read_bytes()
             expected_header = f'64 64\n{maximum}\n'.encode()
             end_header = pgm.index(expected_header) + len(expected_header)
             assert pgm[end_header:] == pixels, 'OpenJPEG reference samples differ'
             for path in ('sysmem', 'cuda'):
-                args = [FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug',
-                        '-threads', '1']
+                args = [FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug', '-threads', '1']
                 if path == 'cuda':
                     args += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
                 args += ['-c:v', 'jpeg2000_nvjpeg', '-i', encoded, '-frames:v', '1']
@@ -67,40 +70,21 @@ def main():
                 normalized = [(v * output_maximum + maximum // 2) // maximum for v in values]
                 expected = bytes(normalized) if output_depth == 8 else struct.pack('<4096H', *normalized)
                 if result.stdout != expected:
-                    failures += 1
+                    local_fails += 1
                     observed = list(result.stdout) if output_depth == 8 else [x[0] for x in struct.iter_unpack('<H', result.stdout)]
-                    print(f'FAIL {precision}-bit {path} -> {output_format}: expected {sorted(set(normalized))}, '
-                          f'got {sorted(set(observed))}, {len(result.stdout)} bytes')
+                    lines.append(f'FAIL {precision}-bit {path} -> {output_format}: expected {sorted(set(normalized))}, '
+                                 f'got {sorted(set(observed))}, {len(result.stdout)} bytes')
                 else:
-                    print(f'PASS {precision}-bit {path}')
-        # A limited-range source must retain its code values rather than use
-        # full-range normalization. Re-encode a 4-bit ramp for that control.
-        precision = 4
-        values = list(range(16)) * 256
-        raw.write_bytes(bytes(values))
-        run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-F', '64,64,1,4,u'])
-        for path in ('sysmem', 'cuda'):
-            args = [FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug', '-threads', '1']
-            if path == 'cuda':
-                args += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
-            args += ['-color_range', 'tv', '-c:v', 'jpeg2000_nvjpeg', '-i', encoded, '-frames:v', '1']
-            if path == 'cuda':
-                args += ['-vf', 'hwdownload,format=gray']
-            result = run(args + ['-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
-            log = result.stderr.decode(errors='replace')
-            if 'GPU JPEG 2000 decoder ready' not in log or (path == 'cuda' and 'using CUDA frame planes' not in log):
-                raise RuntimeError(f'{path} limited-range GPU path not demonstrated')
-            if result.stdout != bytes(v << 4 for v in values):
-                failures += 1
-                print(f'FAIL 4-bit limited-range {path}: code values changed')
-            else:
-                print(f'PASS 4-bit limited-range {path}')
-        # Nonzero image offsets force the native software decoder. Verify the
-        # same full-range contract rather than assuming GPU-only coverage.
-        for precision in range(1, 17):
+                    lines.append(f'PASS {precision}-bit {path}')
+            return local_fails, lines
+
+        def check_sw_precision(precision):
+            case_dir = work / f'sw-{precision}'
+            case_dir.mkdir(exist_ok=True)
             maximum = (1 << precision) - 1
             values = [0, maximum, 1, maximum // 3, maximum // 2, maximum - 1]
             values = (values * 683)[:4096]
+            raw, encoded = case_dir / 'test.raw', case_dir / 'test.j2k'
             raw.write_bytes(bytes(values) if precision <= 8 else struct.pack('>4096H', *values))
             run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-d', '1,1',
                  '-F', f'64,64,1,{precision},u'])
@@ -116,24 +100,57 @@ def main():
             normalized = [(v * out_max + maximum // 2) // maximum for v in values]
             expected = bytes(normalized) if depth == 8 else struct.pack('<4096H', *normalized)
             if result.stdout != expected:
-                failures += 1
-                print(f'FAIL {precision}-bit software fallback: normalized samples differ')
+                return 1, [f'FAIL {precision}-bit software fallback: normalized samples differ']
+            return 0, [f'PASS {precision}-bit software fallback']
+
+        def check_limited_controls():
+            case_dir = work / 'limited'
+            case_dir.mkdir(exist_ok=True)
+            raw, encoded = case_dir / 'test.raw', case_dir / 'test.j2k'
+            local_fails = 0
+            lines = []
+            values = list(range(16)) * 256
+            raw.write_bytes(bytes(values))
+            run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-F', '64,64,1,4,u'])
+            for path in ('sysmem', 'cuda'):
+                args = [FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug', '-threads', '1']
+                if path == 'cuda':
+                    args += ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
+                args += ['-color_range', 'tv', '-c:v', 'jpeg2000_nvjpeg', '-i', encoded, '-frames:v', '1']
+                if path == 'cuda':
+                    args += ['-vf', 'hwdownload,format=gray']
+                result = run(args + ['-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+                log = result.stderr.decode(errors='replace')
+                if 'GPU JPEG 2000 decoder ready' not in log or (path == 'cuda' and 'using CUDA frame planes' not in log):
+                    raise RuntimeError(f'{path} limited-range GPU path not demonstrated')
+                if result.stdout != bytes(v << 4 for v in values):
+                    local_fails += 1
+                    lines.append(f'FAIL 4-bit limited-range {path}: code values changed')
+                else:
+                    lines.append(f'PASS 4-bit limited-range {path}')
+            run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-d', '1,1', '-F', '64,64,1,4,u'])
+            result = run([FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug', '-threads', '1',
+                          '-color_range', 'tv', '-c:v', 'jpeg2000_nvjpeg', '-i', encoded,
+                          '-frames:v', '1', '-pix_fmt', '+gray', '-f', 'rawvideo', '-'])
+            log = result.stderr.decode(errors='replace')
+            if 'non-zero image/tile offset' not in log or 'using software jpeg2000' not in log:
+                raise RuntimeError('limited-range software fallback not demonstrated')
+            if result.stdout != bytes(v << 4 for v in range(16)) * 256:
+                local_fails += 1
+                lines.append('FAIL 4-bit limited-range software fallback: code values changed')
             else:
-                print(f'PASS {precision}-bit software fallback')
-        raw.write_bytes(bytes(range(16)) * 256)
-        run([COMPRESS, '-i', raw, '-o', encoded, '-n', '5', '-d', '1,1',
-             '-F', '64,64,1,4,u'])
-        result = run([FFMPEG, '-hide_banner', '-nostdin', '-v', 'debug', '-threads', '1',
-                      '-color_range', 'tv', '-c:v', 'jpeg2000_nvjpeg', '-i', encoded,
-                      '-frames:v', '1', '-pix_fmt', '+gray', '-f', 'rawvideo', '-'])
-        log = result.stderr.decode(errors='replace')
-        if 'non-zero image/tile offset' not in log or 'using software jpeg2000' not in log:
-            raise RuntimeError('limited-range software fallback not demonstrated')
-        if result.stdout != bytes(v << 4 for v in range(16)) * 256:
-            failures += 1
-            print('FAIL 4-bit limited-range software fallback: code values changed')
-        else:
-            print('PASS 4-bit limited-range software fallback')
+                lines.append('PASS 4-bit limited-range software fallback')
+            return local_fails, lines
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            tasks = ([pool.submit(check_gpu_precision, p) for p in range(1, 17)] +
+                     [pool.submit(check_sw_precision, p) for p in range(1, 17)] +
+                     [pool.submit(check_limited_controls)])
+            for future in tasks:
+                local_fails, lines = future.result()
+                failures += local_fails
+                for line in lines:
+                    print(line)
     return 1 if failures else 0
 
 

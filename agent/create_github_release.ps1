@@ -126,6 +126,16 @@ $releaseHeadingPattern = "(?m)^## v{0} \u2014 " -f [regex]::Escape($Version)
 if ($Version -and $bodyText -notmatch $releaseHeadingPattern) {
     throw 'Release notes must start with the expected version heading.'
 }
+if ($Version -and $bodyText -match '(?i)\blibplacebo\b') {
+    throw 'Release notes must not list libplacebo (permanent release-notes policy).'
+}
+if ($Version) {
+    $requiredComponents = @('mpv', 'FFmpeg', 'nvJPEG2000', 'VVdeC', 'libdav2d', 'yt-dlp')
+    $missingComponents = @($requiredComponents | Where-Object { $bodyText -notmatch ('\*\*' + [regex]::Escape($_) + '\*\*') })
+    if ($missingComponents.Count -gt 0) {
+        throw "Release notes Component Versions section is missing: $($missingComponents -join ', ')."
+    }
+}
 $payloadObject = @{
     tag_name         = $TagName
     name             = $ReleaseTitle
@@ -145,6 +155,7 @@ if ($Version) {
     Write-Host ("Source:     {0} ({1})" -f $releaseBranch, $targetCommitish)
 }
 Write-Host ("Archive:    {0} ({1:N1} MB)" -f $ZipPath, ($zipFile.Length / 1MB))
+Write-Host ("SHA-256:    {0}" -f $assetDigest)
 Write-Host ("Mode:       {0}" -f $(if ($Overwrite) { 'create or update' } else { 'create only' }))
 
 if ($DryRun) {

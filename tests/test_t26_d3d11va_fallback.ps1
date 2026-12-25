@@ -25,7 +25,7 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-function Invoke-HiddenPlayback {
+function Start-HiddenPlayback {
     param(
         [string]$LogName,
         [string[]]$ExtraArguments
@@ -44,20 +44,26 @@ function Invoke-HiddenPlayback {
         '--input-terminal=no',
         '--keep-open=no',
         '--idle=no',
-        '--end=3',
+        '--frames=12',
         '--msg-level=all=v',
         ('--log-file=' + $LogName)
     ) + $ExtraArguments + @('"' + $sample + '"')
 
     $process = Start-HiddenTestProcess -FilePath (Join-Path $stage 'mpv.exe') -WorkingDirectory $stage -Arguments $args
-    $exitCode = Wait-TestExit $process 25
-    $log = Join-Path $stage $LogName
+    return [pscustomobject]@{ LogName = $LogName; Process = $process }
+}
+
+function Complete-HiddenPlayback {
+    param([object]$Run)
+
+    $exitCode = Wait-TestExit $Run.Process 25
+    $log = Join-Path $stage $Run.LogName
     if (-not (Test-Path -LiteralPath $log)) {
-        throw "mpv exited with code $exitCode without $LogName"
+        throw "mpv exited with code $exitCode without $($Run.LogName)"
     }
     $text = Get-Content -LiteralPath $log -Raw
     if ($exitCode -ne 0) {
-        throw "mpv exited with code $exitCode in $LogName"
+        throw "mpv exited with code $exitCode in $($Run.LogName)"
     }
     return $text
 }
@@ -76,12 +82,16 @@ try {
         }
     }
 
-    # The automatic list is ordered. On NVIDIA this selects NVDEC; on AMD,
-    # nvdec device creation fails and the same list selects D3D11VA.
-    $automatic = Invoke-HiddenPlayback -LogName 'automatic-profile.log' -ExtraArguments @(
+    # Launch automatic and forced-D3D11VA checks concurrently.
+    $autoRun = Start-HiddenPlayback -LogName 'automatic-profile.log' -ExtraArguments @(
         '--hwdec=nvdec,d3d11va',
         '--hwdec-codecs=all'
     )
+    $forcedRun = Start-HiddenPlayback -LogName 'forced-d3d11va.log' -ExtraArguments @(
+        '--hwdec=d3d11va',
+        '--hwdec-codecs=h264'
+    )
+    $automatic = Complete-HiddenPlayback $autoRun
     Copy-Item -LiteralPath (Join-Path $stage 'automatic-profile.log') -Destination $autoLog -Force
     foreach ($pattern in 'Selected decoder: h264',
                            'Trying hardware decoding via h264-(nvdec|d3d11va)',
@@ -95,10 +105,7 @@ try {
 
     # Exercise the fallback target explicitly as a vendor-neutral D3D11VA
     # smoke test. The same path is used after nvdec is rejected on AMD.
-    $forced = Invoke-HiddenPlayback -LogName 'forced-d3d11va.log' -ExtraArguments @(
-        '--hwdec=d3d11va',
-        '--hwdec-codecs=h264'
-    )
+    $forced = Complete-HiddenPlayback $forcedRun
     Copy-Item -LiteralPath (Join-Path $stage 'forced-d3d11va.log') -Destination $forcedLog -Force
     foreach ($pattern in 'Trying hardware decoding via h264-d3d11va',
                            'Using hardware decoding \(d3d11va\)',
@@ -110,9 +117,10 @@ try {
     }
 
     if ($automatic -match 'Using hardware decoding \(nvdec\)') {
-        $fallback = Invoke-HiddenPlayback -LogName 'failed-nvdec.log' -ExtraArguments @(
+        $fallbackRun = Start-HiddenPlayback -LogName 'failed-nvdec.log' -ExtraArguments @(
             '--hwdec=nvdec,d3d11va', '--hwdec-codecs=h264', '--cuda-decode-device=31'
         )
+        $fallback = Complete-HiddenPlayback $fallbackRun
         Copy-Item -LiteralPath (Join-Path $stage 'failed-nvdec.log') -Destination $resultsDir -Force
         if ($fallback -notmatch 'CUDA_ERROR_INVALID_DEVICE' -or
             $fallback -notmatch 'VO: \[gpu-next\][^\r\n]* d3d11\[nv12\]' -or

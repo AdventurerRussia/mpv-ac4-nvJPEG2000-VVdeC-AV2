@@ -1,6 +1,7 @@
 """T48: generated JPEG 2000 format matrix, comparing production CUDA and RAM frames."""
 import argparse
 import base64
+import concurrent.futures
 import ctypes
 from jpeg2000_extended import FFMPEG, OPJ, TEMP_ROOT, ROOT, hashes, require, run, write_report
 from pathlib import Path
@@ -164,8 +165,10 @@ def main():
                 shutil.copy2(dll, runtime / dll.name)
             mpv = runtime / "mpv.exe"
             shutil.copy2(ROOT / "mpv-build-cuda-short/mpv.exe", mpv)
-        for fmt, depth in cases:
+        def run_case(item):
+            fmt, depth = item
             path = work / f"{fmt}-{depth}.mkv"
+            log = path.with_suffix(".log")
             try:
                 generate(path, fmt, depth, 81 if odd else 80, 65 if odd else 64)
                 # The generated YCbCr codestream has no JP2 color box; its
@@ -174,7 +177,6 @@ def main():
                 require(hashes(path, fmt, 1, color_hint=hint) ==
                         hashes(path, fmt, 1, True, color_hint=hint), "frame hash mismatch")
                 if player:
-                    log = path.with_suffix(".log")
                     player_hint = ["--vd-lavc-o=jp2_yuv_hint=container"] if hint else []
                     run([mpv, "--no-config", "--load-scripts=no", "--vd=jpeg2000_nvjpeg",
                                       "--hwdec=nvdec", "--hwdec-codecs=all", "--vo=gpu-next", "--gpu-api=d3d11",
@@ -206,17 +208,28 @@ def main():
                     require(map_count > 0 and map_count == copy_count == unmap_count,
                             f"CUDA/D3D11 mapping operations are unbalanced: map={map_count}, "
                             f"copy={copy_count}, unmap={unmap_count}")
-                print(f"T48 PASS {fmt} ({depth}-bit source)", flush=True)
+                return (fmt, depth, None)
             except Exception as error:
                 if player:
                     failure_artifacts = ROOT / "tests/results/jpeg2000_extended/t48-player-failure"
                     failure_artifacts.mkdir(parents=True, exist_ok=True)
                     if path.is_file():
                         shutil.copy2(path, failure_artifacts / path.name)
-                    if "log" in locals() and log.is_file():
+                    if log.is_file():
                         shutil.copy2(log, failure_artifacts / log.name)
-                failures.append({"format": fmt, "precision": depth, "error": str(error)})
-                print(f"T48 FAIL {fmt} ({depth}-bit): {error}", flush=True)
+                return (fmt, depth, str(error))
+
+        # Pre-build the odd fixture encoder once if needed before fanning out.
+        if odd:
+            odd_fixture_encoder(work)
+        workers = 2 if player else min(6, len(cases))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for fmt, depth, error in pool.map(run_case, cases):
+                if error is None:
+                    print(f"T48 PASS {fmt} ({depth}-bit source)", flush=True)
+                else:
+                    failures.append({"format": fmt, "precision": depth, "error": error})
+                    print(f"T48 FAIL {fmt} ({depth}-bit): {error}", flush=True)
     report_name = "t48" + ("-odd" if odd else "") + ("-exact" if exact else "")
     report_name += ("-targeted" if selected else "") + ("-player" if player else "")
     write_report(report_name, {"tested": len(cases), "passed": len(cases) - len(failures), "failures": failures, "player": player})

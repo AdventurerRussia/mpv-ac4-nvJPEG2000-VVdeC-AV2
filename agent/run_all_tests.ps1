@@ -11,7 +11,8 @@ param(
     [string]$PerformanceBaselineVersion = '2.8.0',
     [string]$PerformanceCandidateVersion = '2.9.0',
     [ValidateRange(15, 3600)] [int]$SoakSeconds = 120,
-    [ValidateRange(30, 3600)] [int]$VramSoakSeconds = 300
+    [ValidateRange(30, 3600)] [int]$VramSoakSeconds = 300,
+    [switch]$CleanTestCache
 )
 
 $ErrorActionPreference = "Stop"
@@ -141,7 +142,16 @@ $codecTests = @(12, 19, 24)
 $skipAllowed = @(13, 34, 36, 44, 51, 52, 53, 56, 63)
 $stageRoot = (Resolve-Path -LiteralPath $env:TEMP).ProviderPath
 $stage = Join-Path $stageRoot ("nvjpeg2k-test-" + [guid]::NewGuid().ToString('N'))
+$binCache = Join-Path $stageRoot 'test-bin-cache'
+if ($CleanTestCache -and (Test-Path -LiteralPath $binCache -PathType Container)) {
+    Remove-Item -LiteralPath $binCache -Recurse -Force
+}
+if (-not (Test-Path -LiteralPath $binCache -PathType Container)) {
+    New-Item -ItemType Directory -Path $binCache | Out-Null
+}
 $msys = 'R:\agent\msys.ps1'
+$suiteTimer = [Diagnostics.Stopwatch]::StartNew()
+$cPhaseTimer = [Diagnostics.Stopwatch]::StartNew()
 
 Write-Host '=== NVJPEG2000 & FFmpeg test runner ===' -ForegroundColor Cyan
 try {
@@ -153,7 +163,7 @@ try {
     foreach ($src in $testFiles) {
         $baseName = $src.BaseName
         $id = [int]$baseName.Substring(6, 2)
-        $exeName = [IO.Path]::ChangeExtension($src.FullName, '.exe')
+        $exeName = Join-Path $binCache "$baseName.exe"
         $testExe = Join-Path $stage "$baseName.exe"
         $stdout = Join-Path $stage "$baseName.out"
         $stderr = Join-Path $stage "$baseName.err"
@@ -227,9 +237,11 @@ try {
     }
 }
 
+$cPhaseTimer.Stop()
+$cPhaseSeconds = [math]::Round($cPhaseTimer.Elapsed.TotalSeconds, 2)
 Write-Host "==========================================================" -ForegroundColor Cyan
 if ($testFiles.Count -gt 0) {
-    Write-Host "Summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED out of $($testFiles.Count) C/API tests." -ForegroundColor $(if ($totalFailed -eq 0) { "Green" } else { "Red" })
+    Write-Host "Summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED out of $($testFiles.Count) C/API tests (${cPhaseSeconds}s)." -ForegroundColor $(if ($totalFailed -eq 0) { "Green" } else { "Red" })
 } else {
     Write-Host 'C/API test phase: no C/API tests selected; continuing with the selected integration and extended tests.' -ForegroundColor DarkCyan
 }
@@ -237,6 +249,14 @@ Write-Host "==========================================================" -Foregro
 
 # Execute each integration script in the current mounted environment and record
 # its own exit status. Missing scripts and terminating errors are failures.
+# When running the full suite, independent CPU-only suites run concurrently in
+# a background lane while the foreground runs GPU/player and remaining suites.
+$cpuParallelTests = @(
+    'test_t67_ffmpeg_patch_chain', 'test_t68_release_guards',
+    'test_t60_parser_fuzz', 'test_t27_mpvs_patch_chain',
+    'test_t59_abi_vs_sdk', 'test_t29_nonwindows_options',
+    'test_t31_cuda_d3d11_audit'
+)
 $integrationTests = @(
     'test_t14_zero_copy', 'test_t15_differential',
     'test_t47_gbrp_zero_copy',
@@ -247,6 +267,7 @@ $integrationTests = @(
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
     'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects'
 )
+$bgRuns = @()
 if ($targeted) {
     $integrationTests = @($integrationTests | Where-Object {
         $integrationIdsByName.ContainsKey($_) -and $requestedIds -contains $integrationIdsByName[$_]
@@ -258,6 +279,18 @@ if ($targeted) {
     if ($requestedIds -contains 'T58') { $integrationTests += $integrationMap['T58'] }
     if ($requestedIds -contains 'T61') { $integrationTests += $integrationMap['T61'] }
 } else {
+    $psExe = (Get-Command powershell.exe).Source
+    foreach ($bgName in $cpuParallelTests) {
+        $bgPath = Join-Path $PSScriptRoot "..\tests\$bgName.ps1"
+        if (-not (Test-Path -LiteralPath $bgPath)) { continue }
+        $bgOut = Join-Path $stageRoot ("runall-$bgName-" + [guid]::NewGuid().ToString('N') + '.out')
+        $bgErr = Join-Path $stageRoot ("runall-$bgName-" + [guid]::NewGuid().ToString('N') + '.err')
+        $bgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $bgPath + '"'))
+        if ($bgName -eq 'test_t60_parser_fuzz') { $bgArgs += @('-Fuzz', "$Fuzz") }
+        $bgProc = Start-HiddenTestProcess -FilePath $psExe -WorkingDirectory 'R:\' -Arguments $bgArgs -Stdout $bgOut -Stderr $bgErr
+        $bgRuns += [pscustomobject]@{ Name = $bgName; Process = $bgProc; Out = $bgOut; Err = $bgErr }
+    }
+    $integrationTests = @($integrationTests | Where-Object { $cpuParallelTests -notcontains $_ })
     if ($IncludeLifecycle) { $integrationTests += 'test_t32_cuda_d3d11_lifecycle' }
     if ($IncludeVramSoak) { $integrationTests += 'test_t46_vram_soak' }
     if ($IncludePerformanceComparison) { $integrationTests += $integrationMap['T58'] }
@@ -338,8 +371,38 @@ if (-not $targeted -or $requestedIds -contains 'T48') {
     if ($LASTEXITCODE -eq 0) { $totalPassed++ }
     else { $totalFailed++ }
 }
+foreach ($bgRun in $bgRuns) {
+    $bgExit = 1
+    $bgOutput = @()
+    try {
+        $bgExit = Wait-TestExit $bgRun.Process 180
+        if (Test-Path -LiteralPath $bgRun.Out) {
+            $bgOutput = @(Get-Content -LiteralPath $bgRun.Out)
+        }
+        if ($bgExit -ne 0 -and (Test-Path -LiteralPath $bgRun.Err)) {
+            $bgOutput += @(Get-Content -LiteralPath $bgRun.Err)
+        }
+    } catch {
+        Write-Host "  $($_.Exception.Message)" -ForegroundColor Red
+    } finally {
+        Remove-Item -LiteralPath $bgRun.Out, $bgRun.Err -Force -ErrorAction SilentlyContinue
+    }
+    $bgOutput | ForEach-Object { Write-Host $_ }
+    if ($bgExit -eq 0 -and ($bgOutput -match '^T\d+ SKIP:')) {
+        Write-Host "  [SKIP] $($bgRun.Name)" -ForegroundColor Yellow
+        $totalSkipped++
+    } elseif ($bgExit -eq 0) {
+        Write-Host "  [PASS] $($bgRun.Name) (parallel)" -ForegroundColor Green
+        $totalPassed++
+    } else {
+        Write-Host "  [FAIL] $($bgRun.Name) (exit=$bgExit, parallel)" -ForegroundColor Red
+        $totalFailed++
+    }
+}
 if ($targeted -and ($totalPassed + $totalFailed + $totalSkipped) -eq 0) {
     throw "No tests matched the requested selector(s): $($requestedIds -join ', ')."
 }
-Write-Host "Final summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED." -ForegroundColor $(if ($totalFailed -eq 0) { 'Green' } else { 'Red' })
+$suiteTimer.Stop()
+$suiteSeconds = [math]::Round($suiteTimer.Elapsed.TotalSeconds, 2)
+Write-Host "Final summary: $totalPassed PASSED, $totalFailed FAILED, $totalSkipped SKIPPED (${suiteSeconds}s total)." -ForegroundColor $(if ($totalFailed -eq 0) { 'Green' } else { 'Red' })
 exit ([int]($totalFailed -ne 0))

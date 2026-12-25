@@ -152,15 +152,25 @@ try {
     if ($cudaPixels.Length -ne $expectedBytes -or $swPixels.Length -ne $expectedBytes) {
         throw "Screenshot pixel buffers differ in size: $($cudaPixels.Length) vs $($swPixels.Length)"
     }
-    [long]$maxDelta = 0
-    [long]$sumDelta = 0
-    [long]$differentBytes = 0
-    for ($i = 0; $i -lt $cudaPixels.Length; $i++) {
-        $delta = [Math]::Abs([int]$cudaPixels[$i] - [int]$swPixels[$i])
-        if ($delta -gt $maxDelta) { $maxDelta = $delta }
-        $sumDelta += $delta
-        if ($delta -ne 0) { $differentBytes++ }
+    Add-Type -TypeDefinition @'
+public static class PixelDelta {
+    public static long[] Compute(byte[] a, byte[] b) {
+        long max = 0, sum = 0, diff = 0;
+        for (int i = 0; i < a.Length; i++) {
+            int d = a[i] - b[i];
+            if (d < 0) d = -d;
+            if (d > max) max = d;
+            sum += d;
+            if (d != 0) diff++;
+        }
+        return new long[] { max, sum, diff };
     }
+}
+'@
+    $stats = [PixelDelta]::Compute($cudaPixels, $swPixels)
+    [long]$maxDelta = $stats[0]
+    [long]$sumDelta = $stats[1]
+    [long]$differentBytes = $stats[2]
     $meanDelta = [Math]::Round($sumDelta / [double]$cudaPixels.Length, 6)
     $withinOneLsb = $maxDelta -le 1
     $report = [PSCustomObject]@{

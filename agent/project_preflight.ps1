@@ -87,6 +87,8 @@ Write-Host ("Root: {0}" -f $projectRoot)
 
 Check-Path 'R: drive' 'R:\'
 Check-Path 'test directory' 'R:\tests'
+$strayTestExes = @(Get-ChildItem -LiteralPath 'R:\tests' -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+Add-Check 'no stray test EXEs in R:\tests' ($strayTestExes.Count -eq 0) ($(if ($strayTestExes.Count -eq 0) { '0 .exe files in R:\tests' } else { "{0} .exe file(s) found in R:\tests (cached builds belong in R:\tmp\test-bin-cache)" -f $strayTestExes.Count })) $false
 Check-Path 'FFmpeg install bin' 'R:\install\bin'
 Check-Path 'portable player directory' 'R:\MPV PLAYER AC-4'
 Check-Path 'MSYS runner' 'R:\agent\msys.ps1'

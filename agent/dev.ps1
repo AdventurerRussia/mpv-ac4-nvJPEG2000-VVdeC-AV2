@@ -3,6 +3,7 @@ param(
     [string]$Task = 'Doctor',
     [string]$OnlyTests = '',
     [switch]$ForceRecompileTests,
+    [switch]$CleanTestCache,
     [switch]$ForceRecompileBuild,
     [switch]$IncludeSamples,
     [switch]$NoBuild,
@@ -110,7 +111,7 @@ function Get-AffectedPlan {
         if ($change.Repository -eq 'FFmpeg') {
             if ($path -match 'libavcodec/nvjpeg2k(dec|_loader|_pack)\.(c|h)$') {
                 $buildFastNvjpeg = $true
-                Add-TestIds $testIds @('T12', 'T16', 'T17', 'T18', 'T19', 'T20', 'T21', 'T22', 'T23', 'T24', 'T28', 'T34', 'T36', 'T37', 'T40', 'T44', 'T45', 'T47', 'T48')
+                Add-TestIds $testIds @('T12', 'T16', 'T17', 'T18', 'T19', 'T20', 'T21', 'T22', 'T23', 'T24', 'T28', 'T34', 'T36', 'T37', 'T40', 'T44', 'T45', 'T47', 'T48', 'T69', 'T70')
             } elseif ($path -match 'libavutil/hwcontext_cuda\.c') {
                 $buildFfmpeg = $true
                 Add-TestIds $testIds @('T21', 'T24', 'T34', 'T35', 'T36', 'T37', 'T40', 'T44', 'T45', 'T47', 'T48')
@@ -121,7 +122,7 @@ function Get-AffectedPlan {
         } elseif ($change.Repository -eq 'mpv') {
             if ($path -match 'video/out/hwdec|video/decode|player/nvapi|options/options') {
                 $buildMpv = $true
-                Add-TestIds $testIds @('T25', 'T26', 'T29', 'T30', 'T31', 'T32', 'T33')
+                Add-TestIds $testIds @('T25', 'T26', 'T29', 'T30', 'T31', 'T32', 'T33', 'T71')
             } elseif ($path -match 'demux/') {
                 $buildMpv = $true
                 Add-TestIds $testIds @('T30')
@@ -182,6 +183,7 @@ try {
         'Test' {
             $arguments = @()
             if ($ForceRecompileTests) { $arguments += '-ForceRecompile' }
+            if ($CleanTestCache) { $arguments += '-CleanTestCache' }
             if ($OnlyTests) { $arguments += @('-Only', $OnlyTests) }
             Invoke-ProjectScript $runner $arguments
             if ($IncludeSamples) { Invoke-ProjectScript $samples }
@@ -195,7 +197,7 @@ try {
             $selection = if ($OnlyTests) {
                 $OnlyTests
             } else {
-                'T12,T16,T17,T18,T19,T20,T21,T22,T23,T24,T28,T34,T36,T37,T40,T44,T45'
+                'T12,T16,T17,T18,T19,T20,T21,T22,T23,T24,T28,T34,T36,T37,T40,T44,T45,T69,T70'
             }
             $arguments = @('-Only', $selection)
             if ($ForceRecompileTests) { $arguments += '-ForceRecompile' }

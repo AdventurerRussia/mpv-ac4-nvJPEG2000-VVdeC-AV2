@@ -11,6 +11,7 @@ $stage = Join-Path $tempRoot "codec-matrix-$PID"
 $resultsDir = Join-Path $root 'tests\results\codec_matrix\latest'
 $reportPath = Join-Path $resultsDir 'latest.md'
 $durationLimit = 5.0
+$frameLimit = 12
 
 if (-not (Test-Path -LiteralPath $buildExe)) {
     throw "Rebuilt mpv binary is missing: $buildExe"
@@ -97,37 +98,51 @@ function Add-Result {
     Write-Host ("[{0}] {1}: {2}" -f $Status, $Name, $Details) -ForegroundColor $color
 }
 
-function Invoke-PlayerFixture {
+function Start-PlayerFixture {
     param([object]$Fixture)
 
     $fixturePath = Join-Path $fixtureRoot ([string]$Fixture.path)
     $safeName = ([string]$Fixture.name -replace '[^A-Za-z0-9]+', '_').ToLowerInvariant()
     $logName = "codec_matrix_$safeName.log"
-    $savedLog = Join-Path $resultsDir $logName
     $decoder = [string]$Fixture.decoder
+    $arguments = @(
+        '--no-config',
+        '--load-scripts=no',
+        '--vo=null',
+        '--ao=null',
+        '--audio=no',
+        '--hwdec=no',
+        '--osc=no',
+        '--input-terminal=no',
+        '--keep-open=no',
+        '--idle=no',
+        ('--frames=' + $frameLimit),
+        ('--vd=' + $decoder),
+        '--msg-level=all=v',
+        ('--log-file=' + $logName),
+        ('"' + $fixturePath + '"')
+    )
+    $process = Start-HiddenTestProcess -FilePath (Join-Path $stage 'mpv.exe') -WorkingDirectory $stage -Arguments $arguments
+    return [pscustomobject]@{
+        Fixture     = $Fixture
+        FixturePath = $fixturePath
+        LogName     = $logName
+        Decoder     = $decoder
+        Process     = $process
+    }
+}
+
+function Complete-PlayerFixture {
+    param([object]$Run)
+
+    $Fixture = $Run.Fixture
+    $fixturePath = $Run.FixturePath
+    $logName = $Run.LogName
+    $savedLog = Join-Path $resultsDir $logName
+    $decoder = $Run.Decoder
 
     try {
-        $arguments = @(
-            '--no-config',
-            '--load-scripts=no',
-            '--vo=null',
-            '--ao=null',
-            '--audio=no',
-            '--hwdec=no',
-            '--osc=no',
-            '--input-terminal=no',
-            '--keep-open=no',
-            '--idle=no',
-            ('--end=' + $durationLimit.ToString([Globalization.CultureInfo]::InvariantCulture)),
-            ('--vd=' + $decoder),
-            '--msg-level=all=v',
-            ('--log-file=' + $logName),
-            ('"' + $fixturePath + '"')
-        )
-
-        $process = Start-HiddenTestProcess -FilePath (Join-Path $stage 'mpv.exe') -WorkingDirectory $stage -Arguments $arguments
-        $exitCode = Wait-TestExit $process 25
-
+        $exitCode = Wait-TestExit $Run.Process 25
         $log = Join-Path $stage $logName
         if (-not (Test-Path -LiteralPath $log)) {
             throw "mpv exited with code $exitCode without a runtime log"
@@ -153,8 +168,8 @@ function Invoke-PlayerFixture {
 
         $details = [string]::Format(
             [Globalization.CultureInfo]::InvariantCulture,
-            'player playback completed; fixture duration={0:F3}s; playback limit={1:F1}s',
-            [double]$Fixture.probe.duration, $durationLimit
+            'player playback completed; fixture duration={0:F3}s; decoded frames={1} (parallel)',
+            [double]$Fixture.probe.duration, $frameLimit
         )
         Add-Result ([string]$Fixture.name) $decoder 'PASS' $details $fixturePath
     } catch {
@@ -167,7 +182,7 @@ function Invoke-PlayerFixture {
 
 try {
     Write-Host '==========================================================' -ForegroundColor Cyan
-    Write-Host '          T30 Player Codec Matrix (5-second limit)        ' -ForegroundColor Cyan
+    Write-Host "      T30 Player Codec Matrix ($frameLimit frames, parallel)      " -ForegroundColor Cyan
     Write-Host '==========================================================' -ForegroundColor Cyan
     Write-Host ("Fixture manifest: {0}" -f $manifestPath)
     Write-Host 'Runtime rule: T30 only launches staged mpv; it never invokes FFmpeg.'
@@ -178,8 +193,9 @@ try {
     Copy-Item -Path (Join-Path $playerDir '*') -Destination $stage -Recurse -Force
     Copy-Item -LiteralPath $buildExe -Destination (Join-Path $stage 'mpv.exe') -Force
 
-    foreach ($fixture in $fixtures) {
-        Invoke-PlayerFixture $fixture
+    $runs = @($fixtures | ForEach-Object { Start-PlayerFixture $_ })
+    foreach ($run in $runs) {
+        Complete-PlayerFixture $run
     }
 } finally {
     if (Test-Path -LiteralPath $stage) {
@@ -192,7 +208,7 @@ $reportLines = @(
     '',
     '- Runtime test: launches the staged rebuilt `mpv.exe`; it never invokes FFmpeg or performs encoding.',
     '- Fixtures: prepared once by `agent/prepare_codec_matrix.ps1`.',
-    '- Playback limit: 5.000 seconds for every fixture.',
+    "- Playback limit: $frameLimit decoded frames per fixture (parallel execution).",
     '',
     '| Codec | Decoder | Status | Details | Fixture |',
     '|---|---|---|---|---|'

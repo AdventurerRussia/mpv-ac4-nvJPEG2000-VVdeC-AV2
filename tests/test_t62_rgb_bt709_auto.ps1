@@ -19,20 +19,30 @@ foreach ($required in @($compare, $fixture)) {
     }
 }
 
-# The control establishes that the same production decoder and fixture can
-# match the native decoder on both output paths before testing the default.
+# Run the RGB control and default comparison concurrently.
 $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
-& $powershell -NoProfile -ExecutionPolicy Bypass -File $compare -InputPath $fixture `
-    -Frames 1 -Jp2YuvHint rgb -Report (Join-Path $ReportRoot 'control-rgb')
-$controlExit = $LASTEXITCODE
+$controlProc = Start-Process -FilePath $powershell -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $compare + '"'),
+    '-InputPath', ('"' + $fixture + '"'), '-Frames', '1', '-Jp2YuvHint', 'rgb',
+    '-Report', ('"' + (Join-Path $ReportRoot 'control-rgb') + '"')
+) -WindowStyle Hidden -PassThru
+$autoProc = Start-Process -FilePath $powershell -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $compare + '"'),
+    '-InputPath', ('"' + $fixture + '"'), '-Frames', '1', '-Jp2YuvHint', 'auto',
+    '-Report', ('"' + (Join-Path $ReportRoot 'default-auto') + '"')
+) -WindowStyle Hidden -PassThru
+$null = $controlProc.Handle
+$null = $autoProc.Handle
+if (-not $controlProc.WaitForExit(120000)) { $controlProc.Kill(); throw 'T62 control timed out' }
+if (-not $autoProc.WaitForExit(120000)) { $autoProc.Kill(); throw 'T62 auto timed out' }
+$controlExit = $controlProc.ExitCode
+$autoExit = $autoProc.ExitCode
+$controlProc.Dispose()
+$autoProc.Dispose()
 if ($controlExit -ne 0) {
     Write-Host "T62 ERROR: RGB control failed (exit $controlExit); see $ReportRoot"
     exit 1
 }
-
-& $powershell -NoProfile -ExecutionPolicy Bypass -File $compare -InputPath $fixture `
-    -Frames 1 -Jp2YuvHint auto -Report (Join-Path $ReportRoot 'default-auto')
-$autoExit = $LASTEXITCODE
 if ($autoExit -ne 0) {
     $reportPath = Join-Path $ReportRoot 'default-auto\report.json'
     if (Test-Path -LiteralPath $reportPath -PathType Leaf) {

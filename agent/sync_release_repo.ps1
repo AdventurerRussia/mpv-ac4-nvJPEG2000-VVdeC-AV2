@@ -211,7 +211,7 @@ $testHelperNames = @(
     'benchmark_t23_simd_pack.c', 'j2k_parser_fuzz.c',
     'jpeg2000_api_helpers.h', 'jpeg2000_extended.py', 'jpeg2000_fixture_encode.c',
     'nvapi_pstate_ctl.py', 't61_flush_recovery_helper.c', 'test_nvapi_drs.c',
-    'test_patch.sh', 'test_process.ps1', 'test_jpeg2000_color_precision.py',
+    'test_process.ps1', 'test_jpeg2000_color_precision.py',
     'test_jpeg2000_low_precision_range.py', 'test_jpeg2000_yuv_hint.py',
     'test_release_source_guard.ps1', 'test_release_payload_guard.py', 'test_build_provenance.py',
     'test_release_upload_guard.py'

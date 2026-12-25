@@ -48,7 +48,7 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
 try {
     New-Item -ItemType Directory -Path $tree -ErrorAction Stop | Out-Null
     Invoke-Git $source @('archive', '--format=tar', "--output=$archive", 'n9.0.2') | Out-Null
-    & $python -c 'import sys,tarfile; t=tarfile.open(sys.argv[1]); t.extractall(sys.argv[2],filter=tarfile.data_filter); t.close()' $archive $tree
+    & tar.exe -xf $archive -C $tree
     if ($LASTEXITCODE -ne 0) { throw "Could not extract FFmpeg n9.0.2 (exit $LASTEXITCODE)" }
 
     $touched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)

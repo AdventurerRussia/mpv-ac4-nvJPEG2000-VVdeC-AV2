@@ -80,11 +80,15 @@ def hashes(path, fmt, frames, hardware=False, color_hint=None):
 
 
 def t35(_):
-    for fmt in FORMATS:
+    def check_fmt(fmt):
         path = fixture(fmt)
         require(path.is_file(), f"missing fixture {path}")
         require(hashes(path, fmt, 6) == hashes(path, fmt, 6, True), f"{fmt}: pixel hash mismatch")
-        print(f"T35 PASS {fmt}: 6 identical CUDA/system frames")
+        return fmt
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for fmt in pool.map(check_fmt, FORMATS):
+            print(f"T35 PASS {fmt}: 6 identical CUDA/system frames")
 
 
 def t39(_):
