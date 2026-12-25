@@ -86,7 +86,7 @@ if ($Version) {
 }
 
 if (-not $ZipPath -and $Version) {
-    $ZipPath = "R:\release_assets_$Version\MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
+    $ZipPath = "R:\release_assets\MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
 }
 if (-not $NotesPath -and $Version) {
     $mirrorNotes = "R:\mpv-ac4-repo\docs\releases\release_notes_$Version.md"

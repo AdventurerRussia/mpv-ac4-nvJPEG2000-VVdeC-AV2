@@ -21,7 +21,7 @@ if (-not $InputPath) {
     $InputPath = Join-Path $root 'samples\jpeg2000\test_12bit_1min_144mbps.mkv'
 }
 if (-not $BaselineArchive) {
-    $BaselineArchive = "R:\release_assets_$BaselineVersion\MPV-AC4-nvJPEG2000-Windows-$BaselineVersion-x64.zip"
+    $BaselineArchive = "R:\release_assets\MPV-AC4-nvJPEG2000-Windows-$BaselineVersion-x64.zip"
 }
 if (-not $ResultRoot) {
     $ResultRoot = Join-Path $root "tests\results\jpeg2000_performance\$BaselineVersion-vs-$CandidateVersion"

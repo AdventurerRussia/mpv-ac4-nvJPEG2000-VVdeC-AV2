@@ -22,7 +22,7 @@ $FFMPEG_BIN_DIR = 'R:\install\bin'
 $RUNTIME_DIR = 'R:\msys64\ucrt64\bin'
 $AUTOTUNE_SCRIPT = Join-Path $envProjectRoot 'mpv-ac4-repo\scripts\jpeg2000_autotune.lua'
 $ZIP_NAME = "MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
-if (-not $OutputDir) { $OutputDir = "R:\release_assets_$Version" }
+if (-not $OutputDir) { $OutputDir = 'R:\release_assets' }
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $ZIP_PATH = Join-Path $OutputDir $ZIP_NAME
 $INNER_DIR = 'MPV-AC4-nvJPEG2000-Windows-x64'

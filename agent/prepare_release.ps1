@@ -70,7 +70,7 @@ if ($OutputDir) {
 Invoke-ProjectScript $packager $packageArguments
 Invoke-ProjectScript $dllAudit @('-BinaryPath', 'R:\MPV PLAYER AC-4\mpv.exe')
 
-$resolvedOutputDir = if ($OutputDir) { $OutputDir } else { "R:\release_assets_$Version" }
+$resolvedOutputDir = if ($OutputDir) { $OutputDir } else { 'R:\release_assets' }
 $zipPath = Join-Path $resolvedOutputDir "MPV-AC4-nvJPEG2000-Windows-$Version-x64.zip"
 if (-not (Test-Path -LiteralPath $zipPath)) {
     throw "Release package was not produced: $zipPath"
