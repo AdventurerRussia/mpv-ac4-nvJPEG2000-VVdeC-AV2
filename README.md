@@ -150,7 +150,7 @@ The NVAPI power-management integration is an optional Windows/NVIDIA-specific fe
 - `-nvapi_restore 0` keeps a changed setting on decoder close (default).
 - `-nvapi_restore 1` attempts to restore the previous setting on close.
 
-The default is now `-nvapi_pstate -1`: the FFmpeg decoder does not modify the
+The default is `-nvapi_pstate -1`: the FFmpeg decoder does not modify the
 persistent NVIDIA driver profile implicitly. Player-level policy and restart
 handling must explicitly opt in to power-profile changes.
 
@@ -256,9 +256,11 @@ cd ..
 ```
 
 All four mpv patches are ordinary unified diffs and apply in the order shown to the checked-out base above. Verify the patch chain when changing the base revision.
-The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features to be
-enabled by the build configuration. The portable release uses
-`--gpu-api=d3d11 --hwdec=nvdec,d3d11va`.
+The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features (and
+`ffnvcodec` headers) to be enabled by the build configuration. The portable
+release configures `mpv/mpv.conf` with `vd=jpeg2000_nvjpeg`,
+`hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`,
+`gpu-context=d3d11`, and `nvapi-power=auto`.
 
 ### 4. Build mpv
 
@@ -286,8 +288,9 @@ powershell -ExecutionPolicy Bypass -File R:\agent\prepare_release.ps1 -Version <
 ```
 
 This runs the preflight, regression tests, sample verification, recursive DLL
-audit, and standard Deflate ZIP packaging. The historical `scripts/` packaging
-helpers are no longer maintained.
+audit, and standard Deflate ZIP packaging. Historical one-off packaging
+helpers are no longer maintained; release builds use the scripts under
+`agent/` (while `scripts/` holds the bundled `jpeg2000_autotune.lua`).
 
 ---
 
