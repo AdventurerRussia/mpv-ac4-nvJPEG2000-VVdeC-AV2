@@ -276,10 +276,10 @@ index 00000000..44fb5352
 +#endif /* AVCODEC_NVJPEG2K_LOADER_H */
 diff --git a/libavcodec/nvjpeg2kdec.c b/libavcodec/nvjpeg2kdec.c
 new file mode 100644
-index 00000000..cbff3638
+index 00000000..0367c186
 --- /dev/null
 +++ b/libavcodec/nvjpeg2kdec.c
-@@ -0,0 +1,4021 @@
+@@ -0,0 +1,4050 @@
 +/*
 + * JPEG 2000 decoder using NVIDIA nvJPEG2000 GPU library (dynamic loading)
 + *
@@ -376,16 +376,21 @@ index 00000000..cbff3638
 +
 +#define NVJPEG2K_ALLOC_CACHE_SLOTS 64
 +#define NVJPEG2K_PINNED_FRAME_POOL_SLOTS 32
++#define NVJPEG2K_PINNED_FRAME_POOL_MAX_BYTES (256u * 1024u * 1024u)
 +
 +typedef struct NVJPEG2KPinnedFramePool {
 +    AVMutex           mutex;
 +    void             *slots[NVJPEG2K_PINNED_FRAME_POOL_SLOTS];
 +    size_t            slot_sizes[NVJPEG2K_PINNED_FRAME_POOL_SLOTS];
 +    int               count;
++    size_t            total_bytes;
 +    int               closed;
 +    int               retain_on_error;
++    int               owns_primary_ctx;
++    CUdevice          cuda_dev;
 +    HMODULE           nvcuda_dll;
 +    PFN_cuMemFreeHost mem_free_host;
++    PFN_cuDevicePrimaryCtxRelease primary_ctx_release;
 +} NVJPEG2KPinnedFramePool;
 +
 +typedef struct NVJPEG2KPinnedFrameLease {
@@ -912,6 +917,11 @@ index 00000000..cbff3638
 +        }
 +    }
 +    pool->count = 0;
++    pool->total_bytes = 0;
++    if (pool->owns_primary_ctx && !pool->retain_on_error && pool->primary_ctx_release) {
++        pool->primary_ctx_release(pool->cuda_dev);
++        pool->owns_primary_ctx = 0;
++    }
 +    if (pool->nvcuda_dll && !pool->retain_on_error)
 +        FreeLibrary(pool->nvcuda_dll);
 +    ff_mutex_destroy(&pool->mutex);
@@ -940,10 +950,20 @@ index 00000000..cbff3638
 +        }
 +        pool->nvcuda_dll = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 +        pool->mem_free_host = ctx->fn.MemFreeHost;
++        pool->cuda_dev = ctx->cuda_dev;
++        if (ctx->owns_cuda_ctx && ctx->fn.PrimaryCtxRetain && ctx->fn.PrimaryCtxRelease) {
++            CUcontext retained = NULL;
++            if (ctx->fn.PrimaryCtxRetain(&retained, ctx->cuda_dev) == CUDA_SUCCESS && retained) {
++                pool->owns_primary_ctx = 1;
++                pool->primary_ctx_release = ctx->fn.PrimaryCtxRelease;
++            }
++        }
 +        state->pinned_frame_pool_ref = av_buffer_create((uint8_t *)pool, sizeof(*pool),
 +                                                        nvjpeg2k_pinned_frame_pool_free,
 +                                                        NULL, 0);
 +        if (!state->pinned_frame_pool_ref) {
++            if (pool->owns_primary_ctx && pool->primary_ctx_release)
++                pool->primary_ctx_release(pool->cuda_dev);
 +            if (pool->nvcuda_dll)
 +                FreeLibrary(pool->nvcuda_dll);
 +            ff_mutex_destroy(&pool->mutex);
@@ -967,9 +987,12 @@ index 00000000..cbff3638
 +    if (pool->retain_on_error) {
 +        /* Async DMA may still reference this pinned buffer; leak safely. */
 +        stored = 1;
-+    } else if (!pool->closed && pool->count < NVJPEG2K_PINNED_FRAME_POOL_SLOTS) {
++    } else if (!pool->closed && pool->count < NVJPEG2K_PINNED_FRAME_POOL_SLOTS &&
++               lease->size <= NVJPEG2K_PINNED_FRAME_POOL_MAX_BYTES &&
++               pool->total_bytes <= NVJPEG2K_PINNED_FRAME_POOL_MAX_BYTES - lease->size) {
 +        pool->slots[pool->count] = data;
 +        pool->slot_sizes[pool->count] = lease->size;
++        pool->total_bytes += lease->size;
 +        pool->count++;
 +        stored = 1;
 +    }
@@ -1012,6 +1035,7 @@ index 00000000..cbff3638
 +    if (best >= 0) {
 +        ptr = pool->slots[best];
 +        alloc_size = pool->slot_sizes[best];
++        pool->total_bytes -= alloc_size;
 +        pool->count--;
 +        pool->slots[best] = pool->slots[pool->count];
 +        pool->slot_sizes[best] = pool->slot_sizes[pool->count];
@@ -3106,7 +3130,11 @@ index 00000000..cbff3638
 +            unsigned ctx_flags = ((avctx->active_thread_type & FF_THREAD_FRAME) &&
 +                                  avctx->thread_count > 4) ?
 +                                 CU_CTX_SCHED_BLOCKING_SYNC : 0;
-+            ctx->fn.PrimaryCtxSetFlags(ctx->cuda_dev, ctx_flags);
++            CUresult flag_cr = ctx->fn.PrimaryCtxSetFlags(ctx->cuda_dev, ctx_flags);
++            if (flag_cr != CUDA_SUCCESS)
++                av_log(avctx, AV_LOG_VERBOSE,
++                       "nvjpeg2k: cuDevicePrimaryCtxSetFlags(0x%x) returned %d\n",
++                       ctx_flags, (int)flag_cr);
 +        }
 +        cr = ctx->fn.PrimaryCtxRetain(&ctx->cuda_ctx, ctx->cuda_dev);
 +        if (cr != CUDA_SUCCESS || !ctx->cuda_ctx) {
@@ -4062,6 +4090,7 @@ index 00000000..cbff3638
 +                            pool->mem_free_host(pool->slots[i]);
 +                    }
 +                    pool->count = 0;
++                    pool->total_bytes = 0;
 +                }
 +                ff_mutex_unlock(&pool->mutex);
 +            }
