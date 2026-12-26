@@ -80,7 +80,8 @@ The updated production and portable binaries have identical SHA-256:
 
 ## Complete upstream commit list
 
-```textb7b815e DOCS/man/mpv: fix typo
+`	ext
+b7b815e DOCS/man/mpv: fix typo
 af4a2cd DOCS/man/options: note the double conversion with display ICC profiles
 380937c DOCS/man/options: mark --icc-force-contrast as vo_gpu only
 9bf2d3b vo_gpu_next: keep the sRGB curve of embedded ICC profiles in the output
