@@ -646,19 +646,8 @@ local function report_intro_lines()
             "For best JPEG 2000 performance, the decoder is measuring",
             "thread counts to find the best result. Please wait a moment.",
         }
-    elseif report_state.mode == "complete" or report_state.mode == "partial" then
-        return {
-            "The JPEG 2000 decoder thread measurement is complete.",
-            "The selected setting is applied to this video.",
-        }
-    elseif report_state.mode == "cached" then
-        return {
-            "A cached JPEG 2000 decoder thread setting is already applied.",
-        }
     end
-    return {
-        "JPEG 2000 decoder thread measurement status.",
-    }
+    return {}
 end
 
 local function report_plain_lines()
@@ -815,11 +804,14 @@ local function render_report()
     text(right, y + 2, report_status_text(), status_color, 14, true, 9)
     y = y + 24
 
-    for _, line in ipairs(report_intro_lines()) do
-        text(left, y, line, STYLE.label, 13)
+    local intro_lines = report_intro_lines()
+    for _, line in ipairs(intro_lines) do
+        text(left, y, line, STYLE.ok, 16, true)
         y = y + 18
     end
-    y = y + 3
+    if #intro_lines > 0 then
+        y = y + 3
+    end
 
     local percent = report_progress_percent()
     local bar_width = right - left
@@ -1059,7 +1051,7 @@ end
 local function begin_report(path, stream)
     hide_report()
     report_state = {
-        visible = true,
+        visible = false,
         mode = "preparing",
         path = path,
         stream = stream,
@@ -1837,6 +1829,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
     local completed_runs = 0
 
     report_state.mode = "running"
+    report_state.visible = true
     report_state.progress_done = 0
     report_state.progress_total = #candidates * repeats
     report_state.probe_started = nil
