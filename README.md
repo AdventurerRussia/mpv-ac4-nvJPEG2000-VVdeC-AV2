@@ -59,43 +59,6 @@ If CUDA frame allocation fails, decoding can continue on the GPU with output tra
 
 The decoder preserves embedded JP2 ICC profiles and Digital Cinema XYZ color metadata, including on the software fallback path. For raw three-component JPEG 2000 without explicit JP2 color metadata, `auto` interprets ambiguous full-resolution components as RGB. If a known YCbCr stream has a recognized container matrix, select `--vd-lavc-o=jp2_yuv_hint=container` in mpv or `-jp2_yuv_hint container` in FFmpeg. Explicit JP2 color metadata and Cinema XYZ detection take priority; `jp2_yuv_hint=rgb` forces RGB when explicit JP2 color metadata is absent.
 
-#### XYZ12 CUDA–D3D11 metadata proof
-
-The DCP XYZ12 regression test is `tests/test_t72_cuda_d3d11_xyz12.ps1`. It records the
-bit representation received by `vo_gpu_next`, the generated shader, bright source
-samples, same-path noise and a 16-bit pixel comparison. The fixed build produces:
-
-| Path | `sample_depth` | `color_depth` | `bit_shift` |
-|---|---:|---:|---:|
-| CUDA XYZ12 → RGBA64 | 16 | 16 | 0 |
-| Software XYZ12 | 16 | 12 | 4 |
-
-The pre-fix CUDA path reports `16/12/4`. That makes libplacebo emit the
-`4096 / 4095 = 1.0002288818359375` multiplier, for example:
-`vec4 color = vec4(1.0002288818359375) * vec4(textureLod(...))`.
-After the fix the generated multiplier is `1.0`. The 16×16 fixture contains
-45 samples at or above 4000 and 36 at or above 4090, with a maximum 12-bit
-sample of 4095.
-
-The recorded fixed run measured zero software/software noise and zero CUDA/CUDA
-noise. CUDA versus software had a maximum difference of 38 and mean difference
-of 0.472656 in 16-bit samples, within the calibrated threshold of 40. The
-unfixed executable produced a 33-LSB CUDA pixel delta against the fixed reference;
-with same-path noise at zero, T72 uses an 8-LSB threshold and fails by pixels.
-
-Run the green check with:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File R:\agent\run_all_tests.ps1 -Only T72
-```
-
-The red proof uses an executable built from the pre-fix source:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File R:\tests\test_t72_cuda_d3d11_xyz12.ps1 `
-    -AllowUnfixed -MpvPath R:\tmp\mpv-unfixed\mpv.exe
-```
-
 #### JPEG 2000 thread autotuning
 
 The portable package automatically loads `scripts/jpeg2000_autotune.lua`. For eligible local JPEG 2000 files, it uses the bundled FFmpeg tools to probe GPU decoding with several thread counts, applies a result to `hwdec-threads`, and can cache it in `mpv/jpeg2000-thread-cache.json` for similar stream and GPU profiles. Press **F1** to show or hide the report, including probe results, decoder transfer evidence, live renderer status, NVAPI power-profile status and available NVIDIA telemetry. Probe transfer counters and live renderer status describe separate stages of playback.
