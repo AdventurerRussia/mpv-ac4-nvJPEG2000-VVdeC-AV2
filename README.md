@@ -248,7 +248,7 @@ The `--enable-libdav2d` option must correspond to the installed build/configurat
 ```bash
 git clone https://github.com/mpv-player/mpv.git mpv
 cd mpv
-git checkout bb4823e5f0eb92a830242e60dfdcc50d1f2e0410
+git checkout b7b815eabe3beb235afb02a209cd080a5053eca3
 git apply ../patches/mpv-0.42.0-libvvdec-priority.patch
 git apply ../patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch
 git apply ../patches/mpv-0.42.0-nvapi-power-profile.patch

@@ -16,7 +16,10 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $buildExe = Join-Path $root 'mpv-build-cuda-short\mpv.exe'
 $playerDir = Join-Path $root 'MPV PLAYER AC-4'
 $cudaSource = Join-Path $root 'src\mpv\video\out\hwdec\hwdec_cuda.c'
-$voSource = Join-Path $root 'src\mpv\video\out\vo_gpu_next.c'
+$voSourceCandidates = @(
+    (Join-Path $root 'src\mpv\video\out\gpu_next\video.c'),
+    (Join-Path $root 'src\mpv\video\out\vo_gpu_next.c')
+)
 $fixtureSource = Join-Path $root 'tests\test_t24_xyz12_colorimetry.c'
 $defaultResultDir = if ($AllowUnfixed) {
     Join-Path $root 'tests\results\cuda_d3d11_xyz12\unfixed'
@@ -34,11 +37,14 @@ if (-not $MpvPath) { $MpvPath = $buildExe }
 $MpvPath = (Resolve-Path -LiteralPath $MpvPath -ErrorAction Stop).Path
 
 $cudaText = Get-Content -Raw -LiteralPath $cudaSource
+$voSource = @($voSourceCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+if (-not $voSource) { throw 'T72 could not find the vo_gpu_next renderer source' }
 $voText = Get-Content -Raw -LiteralPath $voSource
+$voLabel = if ($voSource -match 'gpu_next\\video\.c$') { 'gpu_next/video.c' } else { 'vo_gpu_next.c' }
 $reprSourceEvidence = @(
-    'vo_gpu_next.c: plane_data_from_imgfmt(data, &frame->repr.bits, mpi->imgfmt, use_uint) derives software bits from the image format.',
-    'vo_gpu_next.c: par = p->hwdec.mapper->dst_params; selects the CUDA mapper destination parameters.',
-    'vo_gpu_next.c: .repr = par.repr; passes those destination bits into the pl_frame.'
+    "${voLabel}: plane_data_from_imgfmt(data, &frame->repr.bits, mpi->imgfmt, use_uint) derives software bits from the image format.",
+    "${voLabel}: par = p->hwdec.mapper->dst_params; selects the CUDA mapper destination parameters.",
+    "${voLabel}: .repr = par.repr; passes those destination bits into the pl_frame."
 )
 if ($voText -notmatch 'plane_data_from_imgfmt\(data, &frame->repr\.bits, mpi->imgfmt' -or
     $voText -notmatch 'par = p->hwdec\.mapper->dst_params' -or
