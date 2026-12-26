@@ -64,6 +64,9 @@ $env:PATH = "$stage;$runtimeBin;$runtimeSource;$oldPath"
 $cases = @(
     [pscustomobject]@{ Id = 'R5'; Name = 'hwbuf_alloc'; Fault = 'hwbuf_alloc:0:5' },
     [pscustomobject]@{ Id = 'R4'; Name = 'decode_status_9'; Fault = 'decode_status:2:1:9' },
+    [pscustomobject]@{ Id = 'R11'; Name = 'decode_allocator_failure'; Fault = 'decode_status:2:1:5' },
+    [pscustomobject]@{ Id = 'R12'; Name = 'allocator_free_failure'; Fault = 'free_status:0:100:1' },
+    [pscustomobject]@{ Id = 'R14'; Name = 'owned_free_failure'; Fault = 'owned_free_status:0:100:1' },
     [pscustomobject]@{ Id = 'R10'; Name = 'parse_status_10'; Fault = 'parse_status:2:1:10' },
     [pscustomobject]@{ Id = 'R10'; Name = 'decode_status_10'; Fault = 'decode_status:2:1:10' },
     [pscustomobject]@{ Id = 'R10'; Name = 'parse_status_unknown'; Fault = 'parse_status:2:1:11' },
@@ -114,6 +117,30 @@ try {
                 $ok = $ok -and $logText.Contains('Decode failed (9)') -and
                     $logText.Contains('using software jpeg2000') -and $resumed
                 if (-not $ok) { $reason = "status 9 did not fall back for the affected frame and resume CUDA; frames=$frameCount exit=$exitCode resumed=$resumed" }
+            }
+            'decode_allocator_failure' {
+                $marker = $logText.IndexOf('NVJ2K_FI: decode_status frame=2 status=5', [StringComparison]::Ordinal)
+                $resumed = $marker -ge 0 -and $logText.Substring($marker).Contains('using CUDA frame planes for')
+                $ok = $ok -and $logText.Contains('Decode failed (5)') -and
+                    $logText.Contains('allocator failure during Decode, using software fallback') -and
+                    $logText.Contains('using software jpeg2000') -and $resumed
+                if (-not $ok) { $reason = "allocator status 5 did not use frame-level software fallback and resume CUDA; frames=$frameCount exit=$exitCode resumed=$resumed" }
+            }
+            'allocator_free_failure' {
+                $freeFailures = [regex]::Matches($logText, 'NVJ2K_FI: free_status (?:device|pinned)').Count
+                $destroyFailure = $logText.Contains('DecodeStateDestroy failed (5)')
+                $ok = $freeFailures -gt 0 -and $destroyFailure -and $exitCode -ne 0
+                if (-not $ok) { $reason = "allocator free failure was not surfaced by DecodeStateDestroy; free_failures=$freeFailures destroy_failure=$destroyFailure frames=$frameCount exit=$exitCode" }
+            }
+            'owned_free_failure' {
+                $freeFailures = [regex]::Matches($logText, 'NVJ2K_FI: owned_free_status (?:device|host)').Count
+                $cleanupFailure = $logText.Contains('failed to release decoder-owned CUDA buffers') -or
+                    $logText.Contains('failed to release decoder device cache') -or
+                    $logText.Contains('failed to release decoder pinned cache')
+                $cleanup = [regex]::Match($logText, 'NVJ2K_FI: close_cleanup_complete dev_bufs=(\d+) host_bufs=(\d+) dev_cache=(\d+) pinned_cache=(\d+)')
+                $retained = $cleanup.Success -and @($cleanup.Groups | Select-Object -Skip 1 | ForEach-Object { [int]$_.Value } | Where-Object { $_ -gt 0 }).Count -gt 0
+                $ok = $ok -and $freeFailures -gt 0 -and $cleanupFailure -and $retained
+                if (-not $ok) { $reason = "decoder-owned free failure was not surfaced with retained ownership; free_failures=$freeFailures cleanup_failure=$cleanupFailure retained=$retained frames=$frameCount exit=$exitCode" }
             }
             'parse_status_10' {
                 $ok = $ok -and $logText.Contains('StreamParse failed (10)') -and
@@ -180,7 +207,7 @@ try {
     $msysHelperExe = "/r/tmp/$([IO.Path]::GetFileName($stage))/test_t61_flush_recovery.exe"
     $compileCommand = "gcc -O2 -I/r/install/include /r/tests/t61_flush_recovery_helper.c -L/r/install/lib -lavformat -lavcodec -lavutil -o $msysHelperExe"
     $compileArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $PSScriptRoot '..\agent\msys.ps1'), ('"' + $compileCommand + '"'))
+        ('"' + (Join-Path $PSScriptRoot '..\agent\msys.ps1') + '"'), ('"' + $compileCommand + '"'))
     $compiler = Start-HiddenTestProcess -FilePath (Get-Command 'powershell.exe').Source `
         -WorkingDirectory 'R:\' -Arguments $compileArguments `
         -Stdout $compileStdout -Stderr $compileStderr

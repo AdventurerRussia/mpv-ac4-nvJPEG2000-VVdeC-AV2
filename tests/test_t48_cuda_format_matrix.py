@@ -222,7 +222,12 @@ def main():
         # Pre-build the odd fixture encoder once if needed before fanning out.
         if odd:
             odd_fixture_encoder(work)
-        workers = 2 if player else min(6, len(cases))
+        # The default matrix only hashes frames through FFmpeg.  Ten independent
+        # workers keep fixture generation and the short system/CUDA probes
+        # overlapped without changing the cases or their assertions.  Player
+        # mode stays at two workers because each case owns a D3D11 presentation
+        # process and the lower concurrency avoids GPU surface contention.
+        workers = 2 if player else min(10, len(cases))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             for fmt, depth, error in pool.map(run_case, cases):
                 if error is None:

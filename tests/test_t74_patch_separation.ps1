@@ -9,6 +9,15 @@ $mirror = Join-Path $root 'mpv-ac4-repo'
 $resultDir = Join-Path $root 'tests\results\patch_separation\latest'
 New-Item -ItemType Directory -Path $resultDir -Force | Out-Null
 
+function Get-Sha256Hex([string]$LiteralPath) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($LiteralPath))).Replace('-', '')).ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 $expected = [ordered]@{
     'ffmpeg-9.0.2-ac4.patch' = @(
         'libavcodec/Makefile', 'libavcodec/ac4_parser.c', 'libavcodec/ac4dec.c',
@@ -78,7 +87,7 @@ foreach ($name in $expected.Keys) {
     }
     [void]$allPresent.Add($name)
     if ($files.Count -eq 2) {
-        $hashes = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash })
+        $hashes = @($files | ForEach-Object { Get-Sha256Hex $_ })
         if ($hashes[0] -cne $hashes[1]) { $findings.Add("local/mirror copy differs: $name") }
     }
 

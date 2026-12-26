@@ -6,13 +6,22 @@ $av2 = Join-Path $root 'patches\mpv-0.42.0-av2.patch'
 $interop = Join-Path $root 'patches\mpv-0.42.0-cuda-d3d11-interop.patch'
 $mirrorAv2 = Join-Path $root 'mpv-ac4-repo\patches\mpv-0.42.0-av2.patch'
 
+function Get-Sha256Hex([string]$LiteralPath) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($LiteralPath))).Replace('-', '')).ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 foreach ($path in @($av2, $interop, $mirrorAv2)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "T73 missing patch: $path"
     }
 }
 
-if ((Get-FileHash -LiteralPath $av2).Hash -ne (Get-FileHash -LiteralPath $mirrorAv2).Hash) {
+if ((Get-Sha256Hex $av2) -cne (Get-Sha256Hex $mirrorAv2)) {
     throw 'T73 local and mirror AV2 patches differ'
 }
 

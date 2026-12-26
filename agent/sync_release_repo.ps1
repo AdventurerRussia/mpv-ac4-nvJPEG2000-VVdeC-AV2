@@ -224,6 +224,7 @@ $agentSourceNames = @(
     'check_release_decoder.ps1', 'check_release_sources.ps1', 'check_release_payload.ps1', 'create_github_release.ps1', 'dev.ps1',
     'doc_tool.py', 'docs.ps1', 'doctor.ps1', 'env.ps1',
     'fast_rebuild_nvjpeg.ps1', 'fault_injection_overlay.py', 'git_status_all.ps1',
+    'red_baseline_build.ps1',
     'iterate_nvjpeg.ps1', 'j2k_compare.ps1', 'j2k_tools.py', 'make_release_zip.ps1',
     'make_test_streams.ps1', 'msys.ps1', 'parser_fuzz.py', 'prepare_codec_matrix.ps1',
     'prepare_release.ps1', 'project_preflight.ps1', 'run_all_tests.ps1', 'sanitize.ps1',

@@ -29,11 +29,26 @@ def overlay(source: str, mutation: str = "None") -> str:
     )
     source = replace_once(
         source,
-        "    atomic_int system_memory_output;\n} NVJPEG2KThreadState;",
+        "#define NVJPEG2K_ALLOC_CACHE_SLOTS 64\n",
+        "#define NVJPEG2K_ALLOC_CACHE_SLOTS 64\n"
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "/* Shrink only the diagnostic cache so an eviction reaches cuMemFree. */\n"
+        "#undef NVJPEG2K_ALLOC_CACHE_SLOTS\n"
+        "#define NVJPEG2K_ALLOC_CACHE_SLOTS 1\n"
+        "#endif\n",
+        "FI allocator cache size",
+    )
+    source = replace_once(
+        source,
+        "    atomic_int system_memory_output;\n"
+        "    /* Shared zero-copy pinned output pool for packed XYZ12LE system-memory frames. */\n"
+        "    AVBufferRef *pinned_frame_pool_ref;\n} NVJPEG2KThreadState;",
         "    atomic_int system_memory_output;\n"
         "#ifdef NVJ2K_FAULT_INJECTION\n"
         "    atomic_int fi_packet_index;\n"
         "#endif\n"
+        "    /* Shared zero-copy pinned output pool for packed XYZ12LE system-memory frames. */\n"
+        "    AVBufferRef *pinned_frame_pool_ref;\n"
         "} NVJPEG2KThreadState;",
         "shared packet index",
     )
@@ -77,7 +92,8 @@ static int nvjpeg2k_fi_known_point(const char *name)
 {
     return !strcmp(name, "hwbuf_alloc") || !strcmp(name, "parse_status") ||
            !strcmp(name, "decode_status") || !strcmp(name, "cuda_enter_close") ||
-           !strcmp(name, "thread_ids");
+           !strcmp(name, "thread_ids") || !strcmp(name, "free_status") ||
+           !strcmp(name, "owned_free_status");
 }
 
 static void nvjpeg2k_fi_init(AVCodecContext *avctx, NVJPEG2KContext *ctx)
@@ -147,9 +163,48 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
 '''
     source = replace_once(
         source,
-        "} NVJPEG2KContext;\n\nstatic enum AVPixelFormat nvjpeg2k_hw_sw_format",
-        "} NVJPEG2KContext;\n\n" + helpers + "\nstatic enum AVPixelFormat nvjpeg2k_hw_sw_format",
+        "} NVJPEG2KContext;\n\n\nstatic enum AVPixelFormat nvjpeg2k_hw_sw_format",
+        "} NVJPEG2KContext;\n\n\n" + helpers + "\nstatic enum AVPixelFormat nvjpeg2k_hw_sw_format",
         "FI helpers",
+    )
+
+    source = replace_once(
+        source,
+        "static int cuda_free_device_checked(NVJPEG2KContext *ctx, CUdeviceptr ptr,\n"
+        "                                    const char *where)\n{\n"
+        "    CUresult cr;\n\n"
+        "    if (!ptr)\n        return 0;\n",
+        "static int cuda_free_device_checked(NVJPEG2KContext *ctx, CUdeviceptr ptr,\n"
+        "                                    const char *where)\n{\n"
+        "    CUresult cr;\n\n"
+        "    if (!ptr)\n        return 0;\n"
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "    if (nvjpeg2k_fi_should_fire(ctx, \"owned_free_status\", ctx->fi_frame, NULL)) {\n"
+        "        av_log(NULL, AV_LOG_WARNING,\n"
+        "               \"NVJ2K_FI: owned_free_status device (%s)\\n\", where);\n"
+        "        return AVERROR_EXTERNAL;\n"
+        "    }\n"
+        "#endif\n",
+        "decoder-owned device free failure injection",
+    )
+    source = replace_once(
+        source,
+        "static int cuda_free_host_checked(NVJPEG2KContext *ctx, void *ptr,\n"
+        "                                  const char *where)\n{\n"
+        "    CUresult cr;\n\n"
+        "    if (!ptr)\n        return 0;\n",
+        "static int cuda_free_host_checked(NVJPEG2KContext *ctx, void *ptr,\n"
+        "                                  const char *where)\n{\n"
+        "    CUresult cr;\n\n"
+        "    if (!ptr)\n        return 0;\n"
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "    if (nvjpeg2k_fi_should_fire(ctx, \"owned_free_status\", ctx->fi_frame, NULL)) {\n"
+        "        av_log(NULL, AV_LOG_WARNING,\n"
+        "               \"NVJ2K_FI: owned_free_status host (%s)\\n\", where);\n"
+        "        return AVERROR_EXTERNAL;\n"
+        "    }\n"
+        "#endif\n",
+        "decoder-owned host free failure injection",
     )
 
     source = replace_once(
@@ -170,25 +225,90 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
     )
 
     callback_anchors = (
-        ("    (void)stream;\n    for (int i = 0; i < ctx->dev_cache_count; i++) {", "nv_dev_malloc", "nv_dev_malloc"),
-        ("    (void)stream;\n    if (!ptr)\n        return 0;\n    if (ctx->dev_cache_count", "nv_dev_free", "nv_dev_free"),
-        ("    (void)stream;\n    for (int i = 0; i < ctx->pinned_cache_count; i++) {", "nv_pinned_malloc", "nv_pinned_malloc"),
-        ("    (void)stream;\n    if (!ptr)\n        return 0;\n    if (ctx->pinned_cache_count", "nv_pinned_free", "nv_pinned_free"),
+        ("static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)\n{\n"
+         "    NVJPEG2KContext *ctx = opaque;\n", "nv_dev_malloc", "nv_dev_malloc"),
+        ("static int nv_dev_free(void *opaque, void *ptr, size_t size, void *stream)\n{\n"
+         "    NVJPEG2KContext *ctx = opaque;\n", "nv_dev_free", "nv_dev_free"),
+        ("static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)\n{\n"
+         "    NVJPEG2KContext *ctx = opaque;\n", "nv_pinned_malloc", "nv_pinned_malloc"),
+        ("static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)\n{\n"
+         "    NVJPEG2KContext *ctx = opaque;\n", "nv_pinned_free", "nv_pinned_free"),
     )
     for anchor, event, label in callback_anchors:
         source = replace_once(
             source,
             anchor,
-            anchor.split("\n", 1)[0] + "\n#ifdef NVJ2K_FAULT_INJECTION\n"
+            anchor + "#ifdef NVJ2K_FAULT_INJECTION\n"
             f"    nvjpeg2k_fi_log_thread(ctx, \"{event}\");\n"
-            "#endif\n    " + anchor.split("\n", 1)[1],
+            "#endif\n",
             label + " thread marker",
         )
 
     source = replace_once(
         source,
-        "    if (!avpkt->size)\n        return 0;\n\n    parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off,\n",
-        "    if (!avpkt->size)\n        return 0;\n"
+        "    if (rounded <= min_size) {\n"
+        "        cr = ctx->fn.MemFree ?\n"
+        "             ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;\n",
+        "    if (rounded <= min_size) {\n"
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "        if (nvjpeg2k_fi_should_fire(ctx, \"free_status\", ctx->fi_frame, NULL)) {\n"
+        "            av_log(NULL, AV_LOG_WARNING, \"NVJ2K_FI: free_status device\\n\");\n"
+        "            cr = (CUresult)1;\n"
+        "        } else\n"
+        "#endif\n"
+        "        cr = ctx->fn.MemFree ?\n"
+        "             ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;\n",
+        "device direct free failure injection",
+    )
+    source = replace_once(
+        source,
+        "    cr = ctx->fn.MemFree ?\n"
+        "         ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[min_idx].ptr) :\n"
+        "         (CUresult)-1;\n",
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "    if (nvjpeg2k_fi_should_fire(ctx, \"free_status\", ctx->fi_frame, NULL)) {\n"
+        "        av_log(NULL, AV_LOG_WARNING, \"NVJ2K_FI: free_status device\\n\");\n"
+        "        cr = (CUresult)1;\n"
+        "    } else\n"
+        "#endif\n"
+        "    cr = ctx->fn.MemFree ?\n"
+        "         ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[min_idx].ptr) :\n"
+        "         (CUresult)-1;\n",
+        "device cache eviction failure injection",
+    )
+    source = replace_once(
+        source,
+        "    if (rounded <= min_size) {\n"
+        "        cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;\n",
+        "    if (rounded <= min_size) {\n"
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "        if (nvjpeg2k_fi_should_fire(ctx, \"free_status\", ctx->fi_frame, NULL)) {\n"
+        "            av_log(NULL, AV_LOG_WARNING, \"NVJ2K_FI: free_status pinned\\n\");\n"
+        "            cr = (CUresult)1;\n"
+        "        } else\n"
+        "#endif\n"
+        "        cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;\n",
+        "pinned direct free failure injection",
+    )
+    source = replace_once(
+        source,
+        "    cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ctx->pinned_cache[min_idx].ptr) :\n"
+        "         (CUresult)-1;\n",
+        "#ifdef NVJ2K_FAULT_INJECTION\n"
+        "    if (nvjpeg2k_fi_should_fire(ctx, \"free_status\", ctx->fi_frame, NULL)) {\n"
+        "        av_log(NULL, AV_LOG_WARNING, \"NVJ2K_FI: free_status pinned\\n\");\n"
+        "        cr = (CUresult)1;\n"
+        "    } else\n"
+        "#endif\n"
+        "    cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ctx->pinned_cache[min_idx].ptr) :\n"
+        "         (CUresult)-1;\n",
+        "pinned cache eviction failure injection",
+    )
+
+    source = replace_once(
+        source,
+        "    if (!avpkt->data || avpkt->size <= 0)\n        return 0;\n\n    parse_hints(avpkt->data, avpkt->size, &rsiz, &mct, &bad_off,\n",
+        "    if (!avpkt->data || avpkt->size <= 0)\n        return 0;\n"
         "#ifdef NVJ2K_FAULT_INJECTION\n"
         "    {\n        NVJPEG2KThreadState *state = nvjpeg2k_thread_state(ctx);\n"
         "        ctx->fi_frame = state ? atomic_fetch_add_explicit(&state->fi_packet_index, 1,\n"
@@ -307,6 +427,45 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
             "           st == NVJPEG2K_STATUS_IMPLEMENTATION_NOT_SUPPORTED;",
             "R10 pre-fix unknown status mutation",
         )
+    elif mutation == "R12":
+        source = replace_once(
+            source,
+            "        cr = ctx->fn.MemFree ?\n"
+            "             ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;\n"
+            "        return cr == CUDA_SUCCESS ? 0 : -1;\n",
+            "        cr = ctx->fn.MemFree ?\n"
+            "             ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;\n"
+            "        return 0;\n",
+            "R12 pre-fix device free error masking mutation",
+        )
+        source = replace_once(
+            source,
+            "    if (cr != CUDA_SUCCESS)\n"
+            "        return -1;\n"
+            "    ctx->dev_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };\n",
+            "    if (cr != CUDA_SUCCESS)\n"
+            "        return 0;\n"
+            "    ctx->dev_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };\n",
+            "R12 pre-fix device eviction error masking mutation",
+        )
+        source = replace_once(
+            source,
+            "        cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;\n"
+            "        return cr == CUDA_SUCCESS ? 0 : -1;\n",
+            "        cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;\n"
+            "        return 0;\n",
+            "R12 pre-fix pinned free error masking mutation",
+        )
+        source = replace_once(
+            source,
+            "    if (cr != CUDA_SUCCESS)\n"
+            "        return -1;\n"
+            "    ctx->pinned_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };\n",
+            "    if (cr != CUDA_SUCCESS)\n"
+            "        return 0;\n"
+            "    ctx->pinned_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };\n",
+            "R12 pre-fix pinned eviction error masking mutation",
+        )
     elif mutation == "R9":
         source = replace_once(
             source,
@@ -340,16 +499,15 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
     )
     source = replace_once(
         source,
-        "            ctx->handle = NULL;\n        }\n        free_device_mem(ctx);",
+        "            ctx->handle = NULL;\n        }\n        {\n            int cleanup_ret = free_device_mem(ctx);",
         "            ctx->handle = NULL;\n"
         "#ifdef NVJ2K_FAULT_INJECTION\n            nvjpeg2k_fi_log_thread(ctx, \"destroy_end\");\n#endif\n        }\n"
-        "        free_device_mem(ctx);",
+        "        {\n            int cleanup_ret = free_device_mem(ctx);",
         "Destroy callback scope end marker",
     )
     source = replace_once(
         source,
-        "        ctx->pinned_cache_count = 0;\n    } else {\n",
-        "        ctx->pinned_cache_count = 0;\n"
+        "        {\n            NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);\n",
         "#ifdef NVJ2K_FAULT_INJECTION\n"
         "        {\n            int remaining_dev_bufs = 0, remaining_host_bufs = 0;\n"
         "            for (int i = 0; i < MAX_COMPONENTS; i++) {\n"
@@ -360,7 +518,7 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
         "                   remaining_dev_bufs, remaining_host_bufs, ctx->dev_cache_count,\n"
         "                   ctx->pinned_cache_count, !!ctx->cuda_stream, !!ctx->jpeg_stream,\n"
         "                   !!ctx->decode_state, !!ctx->handle);\n        }\n"
-        "#endif\n    } else {\n",
+        "#endif\n        {\n            NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);\n",
         "close cleanup counter marker",
     )
     return source
@@ -370,7 +528,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--mutation", choices=("None", "R4", "R5", "R9", "R10"), default="None")
+    parser.add_argument("--mutation", choices=("None", "R4", "R5", "R9", "R10", "R12"), default="None")
     args = parser.parse_args()
     try:
         content = overlay(args.source.read_text(encoding="utf-8", errors="replace"), args.mutation)

@@ -7,6 +7,7 @@ param(
     [ValidateSet(1, 4)] [int]$Threads = 4,
     [ValidateRange(1, 10000)] [int]$Frames = 120,
     [ValidateSet('Cuda', 'None')] [string]$Hw = 'Cuda',
+    [switch]$LeakCheck,
     [string]$Report = ''
 )
 
@@ -27,16 +28,21 @@ $summary = [Collections.Generic.List[object]]::new()
 $script:overallExit = 0
 
 function Find-ComputeSanitizer {
+    $relativePaths = @('bin\compute-sanitizer.exe', 'compute-sanitizer\compute-sanitizer.exe')
     if ($env:CUDA_PATH) {
-        $candidate = Join-Path $env:CUDA_PATH 'bin\compute-sanitizer.exe'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        foreach ($relativePath in $relativePaths) {
+            $candidate = Join-Path $env:CUDA_PATH $relativePath
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
     }
     $toolkitRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
     if (Test-Path -LiteralPath $toolkitRoot -PathType Container) {
-        $candidate = Get-ChildItem -LiteralPath $toolkitRoot -Directory | Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'bin\compute-sanitizer.exe' } |
-            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-        if ($candidate) { return $candidate }
+        foreach ($cudaVersion in (Get-ChildItem -LiteralPath $toolkitRoot -Directory | Sort-Object Name -Descending)) {
+            foreach ($relativePath in $relativePaths) {
+                $candidate = Join-Path $cudaVersion.FullName $relativePath
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+            }
+        }
     }
     $command = Get-Command 'compute-sanitizer.exe' -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
@@ -48,6 +54,9 @@ if ($Mode -eq 'Sanitizer') {
     if (-not $sanitizer) {
         Write-Output 'ERROR: compute-sanitizer.exe was not found. Install the Compute Sanitizer component from the NVIDIA CUDA Toolkit, set CUDA_PATH, or add its bin directory to PATH.'
         exit 2
+    }
+    if ($LeakCheck -and $Tool -ne 'memcheck') {
+        throw '-LeakCheck is supported only with -Tool memcheck'
     }
 } elseif (-not (Test-Path -LiteralPath "$env:WINDIR\System32\nvcuda.dll")) {
     Write-Output 'SANITIZER SKIP: NVIDIA CUDA driver runtime (nvcuda.dll) was not detected for ThreadIds mode.'
@@ -143,6 +152,11 @@ try {
             $frameHash = Join-Path $Report "$toolName.framemd5"
             $arguments = @('--tool', $toolName, '--error-exitcode', '99', (Join-Path $stage 'ffmpeg.exe'),
                 '-nostdin', '-hide_banner', '-loglevel', 'info', '-threads', "$Threads", '-c:v', 'jpeg2000_nvjpeg')
+            if ($LeakCheck -and $toolName -eq 'memcheck') {
+                $arguments = @('--tool', $toolName, '--leak-check', 'full', '--error-exitcode', '99',
+                    (Join-Path $stage 'ffmpeg.exe'), '-nostdin', '-hide_banner', '-loglevel', 'info',
+                    '-threads', "$Threads", '-c:v', 'jpeg2000_nvjpeg')
+            }
             if ($Hw -eq 'Cuda') { $arguments += @('-hwaccel', 'cuda') }
             $arguments += @('-i', ('"' + $InputPath + '"'), '-frames:v', "$Frames",
                 '-f', 'framemd5', '-y', ('"' + $frameHash + '"'))
@@ -151,13 +165,22 @@ try {
             $exitCode = Wait-TestExit $process 1800
             $logText = ((Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue),
                         (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)) -join "`n"
-            $errorMatches = [regex]::Matches($logText, '(?im)ERROR SUMMARY:\s*(\d+)\s+errors?')
+            $errorMatches = [regex]::Matches($logText,
+                '(?im)ERROR SUMMARY:\s*(\d+)\s+(?:error|errors)\b(?!\s+were\s+not\s+printed)')
             $errorCount = if ($errorMatches.Count) { [int]$errorMatches[$errorMatches.Count - 1].Groups[1].Value } else { $null }
+            if ($null -eq $errorCount -and $toolName -eq 'racecheck') {
+                $raceSummary = [regex]::Match($logText,
+                    '(?im)RACECHECK SUMMARY:\s*(\d+)\s+hazards displayed\s*\((\d+)\s+errors?,\s*(\d+)\s+warnings?\)')
+                if ($raceSummary.Success) {
+                    $errorCount = [int]$raceSummary.Groups[2].Value
+                }
+            }
             $framesOut = if (Test-Path -LiteralPath $frameHash) { @(Select-String -Path $frameHash -Pattern '^0,').Count } else { 0 }
             $passed = $null -ne $errorCount -and $errorCount -eq 0 -and $exitCode -eq 0 -and $framesOut -eq $Frames
             $resultName = if ($null -eq $errorCount) { 'UNPARSEABLE' } elseif ($errorCount -gt 0 -or $exitCode -ne 0) { 'ERRORS' } elseif ($framesOut -ne $Frames) { 'INCOMPLETE' } else { 'PASS' }
             $summary.Add([pscustomobject]@{
                 mode = 'Sanitizer'; tool = $toolName; threads = $Threads; hw = $Hw
+                leak_check = [bool]($LeakCheck -and $toolName -eq 'memcheck')
                 exit_code = $exitCode; error_summary = $errorCount
                 frames_output = $framesOut; frames_requested = $Frames
                 result = $resultName; stdout = $stdout; stderr = $stderr; framemd5 = $frameHash
@@ -183,6 +206,7 @@ $reportObject = [pscustomobject]@{
     input_sha256 = (Get-FileHash -LiteralPath $InputPath -Algorithm SHA256).Hash.ToLowerInvariant()
     threads = $Threads; frames = $Frames; hardware = $Hw
     memory_check_mode = if ($Mode -eq 'ThreadIds') { 'FI DLL GetCurrentThreadId event logging' } else { 'NVIDIA Compute Sanitizer' }
+    leak_check = [bool]$LeakCheck
     results = @($summary)
 }
 $reportObject | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Report 'report.json') -Encoding utf8
@@ -191,11 +215,12 @@ $md = @('# JPEG 2000 Sanitizer Results', '', "Generated (UTC): $($reportObject.g
     '| Check | Exit | Errors | Frames | Result |', '|---|---:|---:|---:|---|')
 foreach ($result in $summary) {
     $label = if ($result.tool) { $result.tool } else { 'ThreadIds' }
+    if ($result.leak_check) { $label += ' (leak-check full)' }
     $errorText = if ($null -ne $result.error_summary) { $result.error_summary } else { 'n/a' }
     $md += "| $label | $($result.exit_code) | $errorText | $($result.frames_output) | $($result.result) |"
 }
 $md += ''
-if ($Mode -eq 'Sanitizer' -and @($summary | Where-Object { $_.error_summary -eq 0 }).Count -eq 0) {
+if ($Mode -eq 'Sanitizer' -and @($summary | Where-Object { $null -eq $_.error_summary }).Count -eq @($summary).Count) {
     $md += 'No sanitizer ERROR SUMMARY was parsed; this run does not establish a clean result.'
 }
 $md -join "`n" | Set-Content -LiteralPath (Join-Path $Report 'report.md') -Encoding utf8

@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Faults', 'ThreadIds')]
     [string]$Mode = 'Faults',
-    [ValidateSet('None', 'R4', 'R5', 'R9', 'R10')]
+[ValidateSet('None', 'R4', 'R5', 'R9', 'R10', 'R12')]
     [string]$Mutation = 'None'
 )
 

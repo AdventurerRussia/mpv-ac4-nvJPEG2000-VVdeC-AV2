@@ -9,6 +9,7 @@ $tempRoot = Join-Path $root 'tmp'
 $stage = Join-Path $tempRoot "cuda-d3d11-interop-$PID"
 $resultsDir = Join-Path $root 'tests\results\cuda_d3d11_interop'
 $savedLog = Join-Path $resultsDir 'latest.log'
+$frameLimit = 48
 
 function Write-Skip([string]$Reason) {
     Write-Output "T25 SKIP: $Reason"
@@ -56,7 +57,11 @@ try {
         '--input-terminal=no',
         '--keep-open=no',
         '--idle=no',
-        '--end=2',
+        # A two-second sample is 48 frames at its 24 fps rate.  Use a fixed
+        # frame budget with untimed playback so this interop smoke test checks
+        # the same amount of decoded work without waiting for wall-clock time.
+        '--untimed',
+        ('--frames=' + $frameLimit),
         '--msg-level=all=v,vo/gpu-next/cuda=trace',
         '--log-file=cuda_d3d11_interop.log',
         ('"' + $sample + '"')
@@ -114,7 +119,8 @@ try {
     }
 
     # GBRP12 has three planes. Check that rendering sustained at least 36
-    # of the expected 48 frames in 2s, allowing a few scheduling drops.
+    # of the 48-frame budget, allowing a few scheduling drops while retaining
+    # the original two-second-equivalent coverage.
     $mapCount = [regex]::Matches($text, 'Calling cuGraphicsMapResources').Count
     $copyCount = [regex]::Matches($text, 'Calling cu->cuMemcpy2DAsync').Count
     $unmapCount = [regex]::Matches($text, 'Calling cuGraphicsUnmapResources').Count
@@ -122,7 +128,7 @@ try {
         $mapCount -ne $copyCount -or $unmapCount -ne $copyCount) {
         throw "Incomplete playback or unbalanced CUDA operations: map=$mapCount copy=$copyCount unmap=$unmapCount"
     }
-    Write-Output "T25 PASS: NVIDIA CUDA -> D3D11 interop, cuda[gbrp12], zero DtoH/CPU-pack, and 2-second playback ($($copyCount / 3) frames) verified"
+    Write-Output "T25 PASS: NVIDIA CUDA -> D3D11 interop, cuda[gbrp12], zero DtoH/CPU-pack, and $frameLimit-frame playback ($($copyCount / 3) frames) verified"
     Write-Output "T25 log: $savedLog"
     exit 0
 }

@@ -17,11 +17,15 @@ if (-not (Test-Path -LiteralPath "$env:WINDIR\System32\nvcuda.dll")) {
 }
 function Assert-ZeroTransfersForHwInstance {
     param([string]$LogText, [string]$Label)
-    $hwIds = [regex]::Matches($LogText, '\[jpeg2000_nvjpeg @ (0x?[0-9a-fA-F]+)\] nvjpeg2k: using CUDA context supplied by FFmpeg hw device') |
+    # PowerShell can wrap native stderr records at the console width while
+    # redirecting 2>&1. Collapse that formatting before matching the decoder
+    # evidence so a wrapped "FFmpeg" line is still recognized.
+    $normalizedLog = $LogText -replace '\s+', ' '
+    $hwIds = [regex]::Matches($normalizedLog, '\[jpeg2000_nvjpeg @ (0x?[0-9a-fA-F]+)\] nvjpeg2k: using CUDA context supplied by F\s*Fmpeg hw device') |
              ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
     if (-not $hwIds) { throw "[$Label] Supplied CUDA context was not used" }
     foreach ($id in $hwIds) {
-        if ($LogText -match "\[jpeg2000_nvjpeg @ $([regex]::Escape($id))\] nvjpeg2k: transfer counters:") {
+        if ($normalizedLog -match "\[jpeg2000_nvjpeg @ $([regex]::Escape($id))\] nvjpeg2k: transfer counters:") {
             throw "[$Label] Unexpected DtoH/CPU-pack transfer on CUDA instance $id"
         }
     }

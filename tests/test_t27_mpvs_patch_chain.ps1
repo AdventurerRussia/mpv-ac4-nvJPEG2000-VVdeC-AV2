@@ -31,6 +31,15 @@ $expectedSourcePaths = @(
     'video/out/hwdec/hwdec_cuda_gl.c',
     'video/out/hwdec/hwdec_cuda_vk.c'
 )
+
+function Get-Sha256Hex([string]$LiteralPath) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($LiteralPath))).Replace('-', '')).ToUpperInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
 $actual = @(Get-ChildItem -LiteralPath $patchRoot -Filter 'mpv-*.patch' -File | Select-Object -ExpandProperty Name)
 $published = @(Get-ChildItem -LiteralPath (Join-Path $root 'mpv-ac4-repo\patches') -Filter 'mpv-*.patch' -File)
 if ($actual.Count -ne $expected.Count -or $published.Count -ne $expected.Count -or
@@ -47,7 +56,7 @@ foreach ($patch in $patches) {
         throw "T27 patch contains captured tool diagnostics: $patch"
     }
     $mirror = Join-Path $root "mpv-ac4-repo\patches\$([IO.Path]::GetFileName($patch))"
-    if ((Get-FileHash -LiteralPath $patch).Hash -ne (Get-FileHash -LiteralPath $mirror).Hash) {
+    if ((Get-Sha256Hex $patch) -cne (Get-Sha256Hex $mirror)) {
         throw "T27 local patch differs from its release mirror: $patch"
     }
 }

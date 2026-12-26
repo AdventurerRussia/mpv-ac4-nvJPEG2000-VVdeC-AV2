@@ -23,11 +23,15 @@ $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($code -ne 0) { throw "CUDA GBRP decode failed with exit code $code" }
 $text = Get-Content -Raw -LiteralPath $log
-if ($text -notmatch 'pixfmt:cuda') { throw 'CUDA hardware-frame evidence is missing' }
-$contexts = [regex]::Matches($text, '\[jpeg2000_nvjpeg @ ([^\]]+)\] nvjpeg2k: using CUDA context supplied by FFmpeg hw device')
+# PowerShell may wrap redirected native stderr at the console width. Normalize
+# whitespace before matching evidence so wrapped words do not hide the CUDA
+# context handoff.
+$normalizedText = $text -replace '\s+', ' '
+if ($normalizedText -notmatch 'pixfmt:cuda') { throw 'CUDA hardware-frame evidence is missing' }
+$contexts = [regex]::Matches($normalizedText, '\[jpeg2000_nvjpeg @ ([^\]]+)\] nvjpeg2k: using CUDA context supplied by F\s*Fmpeg hw device')
 if (!$contexts.Count) { throw 'CUDA decoder context evidence is missing' }
 foreach ($ctx in $contexts) {
-    if ($text.Contains("[jpeg2000_nvjpeg @ $($ctx.Groups[1].Value)] nvjpeg2k: transfer counters:")) {
+    if ($normalizedText.Contains("[jpeg2000_nvjpeg @ $($ctx.Groups[1].Value)] nvjpeg2k: transfer counters:")) {
         throw 'GBRP CUDA path used DtoH/CPU-pack fallback'
     }
 }

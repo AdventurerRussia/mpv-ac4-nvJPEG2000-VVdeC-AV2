@@ -215,6 +215,7 @@ typedef struct NVJPEG2KContext {
     int                   nvapi_prev_exists;    /* setting was present before we changed it */
 } NVJPEG2KContext;
 
+
 static enum AVPixelFormat nvjpeg2k_hw_sw_format(enum AVPixelFormat pix_fmt, int prec)
 {
     /* The output must have the same bytes per sample as nvJPEG2000. For
@@ -626,12 +627,19 @@ static int sig_matches(const NVJPEG2KStreamSignature *a, const NVJPEG2KStreamSig
 static void nvjpeg2k_pinned_frame_pool_free(void *opaque, uint8_t *data)
 {
     NVJPEG2KPinnedFramePool *pool = (NVJPEG2KPinnedFramePool *)data;
+    int free_failed = 0;
     (void)opaque;
     if (!pool->retain_on_error && pool->mem_free_host) {
         for (int i = 0; i < pool->count; i++) {
-            if (pool->slots[i])
-                pool->mem_free_host(pool->slots[i]);
+            if (pool->slots[i] &&
+                pool->mem_free_host(pool->slots[i]) != CUDA_SUCCESS)
+                free_failed = 1;
         }
+    }
+    if (free_failed) {
+        av_log(NULL, AV_LOG_WARNING,
+               "nvjpeg2k: cuMemFreeHost failed while destroying pinned frame pool; retaining CUDA ownership\n");
+        pool->retain_on_error = 1;
     }
     pool->count = 0;
     pool->total_bytes = 0;
@@ -715,8 +723,14 @@ static void nvjpeg2k_pinned_frame_release(void *opaque, uint8_t *data)
     }
     ff_mutex_unlock(&pool->mutex);
 
-    if (!stored && pool->mem_free_host)
-        pool->mem_free_host(data);
+    if (!stored && pool->mem_free_host &&
+        pool->mem_free_host(data) != CUDA_SUCCESS) {
+        av_log(NULL, AV_LOG_WARNING,
+               "nvjpeg2k: cuMemFreeHost failed while releasing a pinned frame; retaining CUDA ownership\n");
+        ff_mutex_lock(&pool->mutex);
+        pool->retain_on_error = 1;
+        ff_mutex_unlock(&pool->mutex);
+    }
 
     av_buffer_unref(&lease->pool_ref);
     av_free(lease);
@@ -769,13 +783,25 @@ static AVBufferRef *nvjpeg2k_pinned_frame_alloc(NVJPEG2KContext *ctx, size_t siz
 
     lease = av_mallocz(sizeof(*lease));
     if (!lease) {
-        ctx->fn.MemFreeHost(ptr);
+        if (ctx->fn.MemFreeHost(ptr) != CUDA_SUCCESS) {
+            av_log(NULL, AV_LOG_WARNING,
+                   "nvjpeg2k: cuMemFreeHost failed after pinned frame lease allocation failure\n");
+            ff_mutex_lock(&pool->mutex);
+            pool->retain_on_error = 1;
+            ff_mutex_unlock(&pool->mutex);
+        }
         return NULL;
     }
     lease->pool_ref = av_buffer_ref(state->pinned_frame_pool_ref);
     if (!lease->pool_ref) {
         av_free(lease);
-        ctx->fn.MemFreeHost(ptr);
+        if (ctx->fn.MemFreeHost(ptr) != CUDA_SUCCESS) {
+            av_log(NULL, AV_LOG_WARNING,
+                   "nvjpeg2k: cuMemFreeHost failed after pinned frame pool reference failure\n");
+            ff_mutex_lock(&pool->mutex);
+            pool->retain_on_error = 1;
+            ff_mutex_unlock(&pool->mutex);
+        }
         return NULL;
     }
     lease->size = alloc_size;
@@ -785,7 +811,13 @@ static AVBufferRef *nvjpeg2k_pinned_frame_alloc(NVJPEG2KContext *ctx, size_t siz
     if (!buf_ref) {
         av_buffer_unref(&lease->pool_ref);
         av_free(lease);
-        ctx->fn.MemFreeHost(ptr);
+        if (ctx->fn.MemFreeHost(ptr) != CUDA_SUCCESS) {
+            av_log(NULL, AV_LOG_WARNING,
+                   "nvjpeg2k: cuMemFreeHost failed after pinned frame buffer creation failure\n");
+            ff_mutex_lock(&pool->mutex);
+            pool->retain_on_error = 1;
+            ff_mutex_unlock(&pool->mutex);
+        }
         return NULL;
     }
 
@@ -944,6 +976,15 @@ static inline int status_is_corrupt(nvjpeg2kStatus_t st)
     return st == NVJPEG2K_STATUS_BAD_JPEG;
 }
 
+/* nvJPEG2000 reports failures from the user supplied V2 allocators as a
+ * distinct status.  The decoder can still produce the frame through the
+ * native software decoder, so this is a frame-level fallback rather than a
+ * permanent stream capability decision. */
+static inline int status_is_allocator_failure(nvjpeg2kStatus_t st)
+{
+    return st == NVJPEG2K_STATUS_ALLOCATOR_FAILURE;
+}
+
 static inline int status_is_unknown(nvjpeg2kStatus_t st)
 {
     switch (st) {
@@ -987,10 +1028,25 @@ static int cuda_enter(AVCodecContext *avctx, NVJPEG2KContext *ctx, CUcontext *sa
     return 1;
 }
 
-static void cuda_leave(NVJPEG2KContext *ctx, CUcontext saved, int switched)
+static int cuda_leave(AVCodecContext *avctx, NVJPEG2KContext *ctx,
+                      CUcontext saved, int switched)
 {
-    if (switched > 0 && ctx->fn.CtxSetCurrent)
-        ctx->fn.CtxSetCurrent(saved);
+    if (switched > 0 && ctx->fn.CtxSetCurrent) {
+        CUresult cr = ctx->fn.CtxSetCurrent(saved);
+        if (cr != CUDA_SUCCESS) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: cuCtxSetCurrent failed while restoring the previous context (%d); retrying\n",
+                   (int)cr);
+            cr = ctx->fn.CtxSetCurrent(saved);
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR,
+                       "nvjpeg2k: unable to restore the previous CUDA context (%d)\n",
+                       (int)cr);
+                return AVERROR_EXTERNAL;
+            }
+        }
+    }
+    return 0;
 }
 
 static HMODULE load_nvjpeg_dll(void)
@@ -1538,38 +1594,171 @@ static void nvapi_restore_pstate(AVCodecContext *avctx, NVJPEG2KContext *ctx)
     nvapi_close(&n);
 }
 
-static void free_sysmem_packed(NVJPEG2KContext *ctx)
+static int cuda_free_device_checked(NVJPEG2KContext *ctx, CUdeviceptr ptr,
+                                    const char *where)
 {
-    if (ctx->sysmem_packed_dev && ctx->fn.MemFree) {
-        ctx->fn.MemFree(ctx->sysmem_packed_dev);
-        ctx->sysmem_packed_dev = 0;
-        ctx->sysmem_packed_pitch = 0;
-        ctx->sysmem_packed_size = 0;
+    CUresult cr;
+
+    if (!ptr)
+        return 0;
+    if (!ctx->fn.MemFree)
+        return AVERROR(ENOSYS);
+    cr = ctx->fn.MemFree(ptr);
+    if (cr != CUDA_SUCCESS) {
+        av_log(NULL, AV_LOG_ERROR,
+               "nvjpeg2k: cuMemFree failed in %s (%d)\n", where, (int)cr);
+        return AVERROR_EXTERNAL;
     }
-    if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost) {
-        ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
-        ctx->sysmem_packed_host = NULL;
-        ctx->sysmem_packed_host_size = 0;
-    }
+    return 0;
 }
 
-static void free_device_mem(NVJPEG2KContext *ctx)
+static int cuda_free_host_checked(NVJPEG2KContext *ctx, void *ptr,
+                                  const char *where)
 {
-    for (int i = 0; i < MAX_COMPONENTS; i++) {
-        if (ctx->dev_buf[i] && ctx->fn.MemFree) {
-            ctx->fn.MemFree(ctx->dev_buf[i]);
-            ctx->dev_buf[i] = 0;
-            ctx->dev_buf_size[i] = 0;
-            ctx->dev_pitch[i] = 0;
-            ctx->dev_buf_h[i] = 0;
-        }
-        if (ctx->host_buf[i] && ctx->fn.MemFreeHost) {
-            ctx->fn.MemFreeHost(ctx->host_buf[i]);
-            ctx->host_buf[i] = NULL;
-            ctx->host_buf_size[i] = 0;
+    CUresult cr;
+
+    if (!ptr)
+        return 0;
+    if (!ctx->fn.MemFreeHost)
+        return AVERROR(ENOSYS);
+    cr = ctx->fn.MemFreeHost(ptr);
+    if (cr != CUDA_SUCCESS) {
+        av_log(NULL, AV_LOG_ERROR,
+               "nvjpeg2k: cuMemFreeHost failed in %s (%d)\n", where, (int)cr);
+        return AVERROR_EXTERNAL;
+    }
+    return 0;
+}
+
+static int free_sysmem_packed(NVJPEG2KContext *ctx)
+{
+    int ret = 0;
+    int r;
+
+    if (ctx->sysmem_packed_dev) {
+        r = cuda_free_device_checked(ctx, ctx->sysmem_packed_dev,
+                                     "free_sysmem_packed/device");
+        if (r < 0)
+            ret = r;
+        else {
+            ctx->sysmem_packed_dev = 0;
+            ctx->sysmem_packed_pitch = 0;
+            ctx->sysmem_packed_size = 0;
         }
     }
-    free_sysmem_packed(ctx);
+    if (ctx->sysmem_packed_host) {
+        r = cuda_free_host_checked(ctx, ctx->sysmem_packed_host,
+                                   "free_sysmem_packed/host");
+        if (r < 0)
+            ret = ret < 0 ? ret : r;
+        else {
+            ctx->sysmem_packed_host = NULL;
+            ctx->sysmem_packed_host_size = 0;
+        }
+    }
+    return ret;
+}
+
+static int free_device_mem(NVJPEG2KContext *ctx)
+{
+    int ret = 0;
+    int r;
+
+    for (int i = 0; i < MAX_COMPONENTS; i++) {
+        if (ctx->dev_buf[i]) {
+            r = cuda_free_device_checked(ctx, ctx->dev_buf[i],
+                                         "free_device_mem/device");
+            if (r < 0)
+                ret = ret < 0 ? ret : r;
+            else {
+                ctx->dev_buf[i] = 0;
+                ctx->dev_buf_size[i] = 0;
+                ctx->dev_pitch[i] = 0;
+                ctx->dev_buf_h[i] = 0;
+            }
+        }
+        if (ctx->host_buf[i]) {
+            r = cuda_free_host_checked(ctx, ctx->host_buf[i],
+                                       "free_device_mem/host");
+            if (r < 0)
+                ret = ret < 0 ? ret : r;
+            else {
+                ctx->host_buf[i] = NULL;
+                ctx->host_buf_size[i] = 0;
+            }
+        }
+    }
+    r = free_sysmem_packed(ctx);
+    if (r < 0)
+        ret = ret < 0 ? ret : r;
+    return ret;
+}
+
+static int free_device_cache(NVJPEG2KContext *ctx)
+{
+    int out = 0;
+    int failed = 0;
+    for (int i = 0; i < ctx->dev_cache_count; i++) {
+        NVJPEG2KCachedBlock block = ctx->dev_cache[i];
+        if (!block.ptr)
+            continue;
+        if (cuda_free_device_checked(ctx, (CUdeviceptr)(uintptr_t)block.ptr,
+                                     "free_device_cache") < 0) {
+            ctx->dev_cache[out++] = block;
+            failed = 1;
+        }
+    }
+    ctx->dev_cache_count = out;
+    return failed ? AVERROR_EXTERNAL : 0;
+}
+
+static int free_pinned_cache(NVJPEG2KContext *ctx)
+{
+    int out = 0;
+    int failed = 0;
+    for (int i = 0; i < ctx->pinned_cache_count; i++) {
+        NVJPEG2KCachedBlock block = ctx->pinned_cache[i];
+        if (!block.ptr)
+            continue;
+        if (cuda_free_host_checked(ctx, block.ptr, "free_pinned_cache") < 0) {
+            ctx->pinned_cache[out++] = block;
+            failed = 1;
+        }
+    }
+    ctx->pinned_cache_count = out;
+    return failed ? AVERROR_EXTERNAL : 0;
+}
+
+static int retain_failed_device_free(NVJPEG2KContext *ctx, CUdeviceptr ptr,
+                                     size_t size, const char *where)
+{
+    if (!ptr)
+        return 0;
+    if (ctx->dev_cache_count >= NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        av_log(NULL, AV_LOG_ERROR,
+               "nvjpeg2k: unable to retain failed cuMemFree pointer in %s\n",
+               where);
+        return AVERROR(ENOMEM);
+    }
+    ctx->dev_cache[ctx->dev_cache_count++] =
+        (NVJPEG2KCachedBlock){ (void *)(uintptr_t)ptr, size };
+    return 0;
+}
+
+static int retain_failed_host_free(NVJPEG2KContext *ctx, void *ptr,
+                                   size_t size, const char *where)
+{
+    if (!ptr)
+        return 0;
+    if (ctx->pinned_cache_count >= NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        av_log(NULL, AV_LOG_ERROR,
+               "nvjpeg2k: unable to retain failed cuMemFreeHost pointer in %s\n",
+               where);
+        return AVERROR(ENOMEM);
+    }
+    ctx->pinned_cache[ctx->pinned_cache_count++] =
+        (NVJPEG2KCachedBlock){ ptr, size };
+    return 0;
 }
 
 /* NVJ2K_PARSER_BEGIN */
@@ -2211,8 +2400,10 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
             if (ctx->fn.MemAllocPitch) {
                 cr = ctx->fn.MemAllocPitch(&dev, &pitch, width_bytes, h, 4);
                 if (cr != CUDA_SUCCESS || !dev || pitch < width_bytes) {
-                    if (dev && ctx->fn.MemFree)
-                        ctx->fn.MemFree(dev);
+                    if (dev && cuda_free_device_checked(ctx, dev,
+                                                        "ensure_buffers/invalid_pitch") < 0)
+                        retain_failed_device_free(ctx, dev, 0,
+                                                  "ensure_buffers/invalid_pitch");
                     dev = 0;
                 }
             }
@@ -2236,8 +2427,10 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
                 }
             } else {
                 if (pitch > SIZE_MAX / h) {
-                    if (ctx->fn.MemFree)
-                        ctx->fn.MemFree(dev);
+                    if (cuda_free_device_checked(ctx, dev,
+                                                "ensure_buffers/pitch_overflow") < 0)
+                        retain_failed_device_free(ctx, dev, total,
+                                                  "ensure_buffers/pitch_overflow");
                     ret = AVERROR(ENOMEM);
                     goto fail;
                 }
@@ -2285,17 +2478,27 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     /* All allocations succeeded! Commit new buffers and free superseded ones. */
     for (uint32_t c = 0; c < ncomp; c++) {
         if (needs_new_dev[c]) {
-            if (ctx->dev_buf[c] && ctx->fn.MemFree)
-                ctx->fn.MemFree(ctx->dev_buf[c]);
+            if (ctx->dev_buf[c]) {
+                ret = cuda_free_device_checked(ctx, ctx->dev_buf[c],
+                                               "ensure_buffers/replace_device");
+                if (ret < 0)
+                    goto fail;
+            }
             ctx->dev_buf[c] = new_dev[c];
+            new_dev[c] = 0;
             ctx->dev_pitch[c] = new_pitch[c];
             ctx->dev_buf_size[c] = new_dev_size[c];
             ctx->dev_buf_h[c] = new_dev_h[c];
         }
         if (needs_new_host[c]) {
-            if (ctx->host_buf[c] && ctx->fn.MemFreeHost)
-                ctx->fn.MemFreeHost(ctx->host_buf[c]);
+            if (ctx->host_buf[c]) {
+                ret = cuda_free_host_checked(ctx, ctx->host_buf[c],
+                                             "ensure_buffers/replace_host");
+                if (ret < 0)
+                    goto fail;
+            }
             ctx->host_buf[c] = new_host[c];
+            new_host[c] = NULL;
             ctx->host_buf_size[c] = new_host_size[c];
         }
     }
@@ -2303,16 +2506,20 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
     /* Free unused components if ncomp decreased */
     for (uint32_t c = ncomp; c < MAX_COMPONENTS; c++) {
         if (ctx->dev_buf[c]) {
-            if (ctx->fn.MemFree)
-                ctx->fn.MemFree(ctx->dev_buf[c]);
+            ret = cuda_free_device_checked(ctx, ctx->dev_buf[c],
+                                           "ensure_buffers/shrink_device");
+            if (ret < 0)
+                goto fail;
             ctx->dev_buf[c] = 0;
             ctx->dev_buf_size[c] = 0;
             ctx->dev_pitch[c] = 0;
             ctx->dev_buf_h[c] = 0;
         }
         if (ctx->host_buf[c]) {
-            if (ctx->fn.MemFreeHost)
-                ctx->fn.MemFreeHost(ctx->host_buf[c]);
+            ret = cuda_free_host_checked(ctx, ctx->host_buf[c],
+                                         "ensure_buffers/shrink_host");
+            if (ret < 0)
+                goto fail;
             ctx->host_buf[c] = NULL;
             ctx->host_buf_size[c] = 0;
         }
@@ -2323,10 +2530,20 @@ static int ensure_buffers(AVCodecContext *avctx, NVJPEG2KContext *ctx,
 fail:
     /* Clean up any freshly allocated replacement buffers; keep old ones intact */
     for (int i = 0; i < MAX_COMPONENTS; i++) {
-        if (new_dev[i] && ctx->fn.MemFree)
-            ctx->fn.MemFree(new_dev[i]);
-        if (new_host[i] && ctx->fn.MemFreeHost)
-            ctx->fn.MemFreeHost(new_host[i]);
+        if (new_dev[i]) {
+            if (cuda_free_device_checked(ctx, new_dev[i],
+                                         "ensure_buffers/rollback_device") < 0)
+                retain_failed_device_free(ctx, new_dev[i], new_dev_size[i],
+                                          "ensure_buffers/rollback_device");
+            new_dev[i] = 0;
+        }
+        if (new_host[i]) {
+            if (cuda_free_host_checked(ctx, new_host[i],
+                                       "ensure_buffers/rollback_host") < 0)
+                retain_failed_host_free(ctx, new_host[i], new_host_size[i],
+                                        "ensure_buffers/rollback_host");
+            new_host[i] = NULL;
+        }
     }
     return ret;
 }
@@ -2629,29 +2846,26 @@ static int nv_cache_take_best_fit(NVJPEG2KCachedBlock *cache, int *count,
     return 1;
 }
 
-static void *nv_cache_put_evict_smallest(NVJPEG2KCachedBlock *cache, int *count,
-                                         void *ptr, size_t size)
+static int nv_cache_find_smallest(const NVJPEG2KCachedBlock *cache, int count,
+                                  int *index, size_t *size)
 {
     int min_idx = 0;
     size_t min_size;
 
-    if (*count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
-        cache[(*count)++] = (NVJPEG2KCachedBlock){ ptr, size };
-        return NULL;
-    }
+    if (count <= 0)
+        return 0;
     min_size = cache[0].size;
-    for (int i = 1; i < NVJPEG2K_ALLOC_CACHE_SLOTS; i++) {
+    for (int i = 1; i < count; i++) {
         if (cache[i].size < min_size) {
             min_size = cache[i].size;
             min_idx = i;
         }
     }
-    if (size > min_size) {
-        void *evicted = cache[min_idx].ptr;
-        cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, size };
-        return evicted;
-    }
-    return ptr;
+    if (index)
+        *index = min_idx;
+    if (size)
+        *size = min_size;
+    return 1;
 }
 
 static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
@@ -2672,14 +2886,31 @@ static int nv_dev_malloc(void *opaque, void **ptr, size_t size, void *stream)
 static int nv_dev_free(void *opaque, void *ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
-    void *to_free;
+    size_t rounded = nvjpeg2k_round_alloc_size(size);
+    int min_idx;
+    size_t min_size;
+    CUresult cr;
     (void)stream;
     if (!ptr)
         return 0;
-    to_free = nv_cache_put_evict_smallest(ctx->dev_cache, &ctx->dev_cache_count,
-                                          ptr, nvjpeg2k_round_alloc_size(size));
-    if (to_free && ctx->fn.MemFree)
-        ctx->fn.MemFree((CUdeviceptr)(uintptr_t)to_free);
+    if (ctx->dev_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->dev_cache[ctx->dev_cache_count++] = (NVJPEG2KCachedBlock){ ptr, rounded };
+        return 0;
+    }
+    if (!nv_cache_find_smallest(ctx->dev_cache, ctx->dev_cache_count,
+                                &min_idx, &min_size))
+        return -1;
+    if (rounded <= min_size) {
+        cr = ctx->fn.MemFree ?
+             ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;
+        return cr == CUDA_SUCCESS ? 0 : -1;
+    }
+    cr = ctx->fn.MemFree ?
+         ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[min_idx].ptr) :
+         (CUresult)-1;
+    if (cr != CUDA_SUCCESS)
+        return -1;
+    ctx->dev_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };
     return 0;
 }
 
@@ -2699,14 +2930,30 @@ static int nv_pinned_malloc(void *opaque, void **ptr, size_t size, void *stream)
 static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)
 {
     NVJPEG2KContext *ctx = opaque;
-    void *to_free;
+    size_t rounded = nvjpeg2k_round_alloc_size(size);
+    int min_idx;
+    size_t min_size;
+    CUresult cr;
     (void)stream;
     if (!ptr)
         return 0;
-    to_free = nv_cache_put_evict_smallest(ctx->pinned_cache, &ctx->pinned_cache_count,
-                                          ptr, nvjpeg2k_round_alloc_size(size));
-    if (to_free && ctx->fn.MemFreeHost)
-        ctx->fn.MemFreeHost(to_free);
+    if (ctx->pinned_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->pinned_cache[ctx->pinned_cache_count++] =
+            (NVJPEG2KCachedBlock){ ptr, rounded };
+        return 0;
+    }
+    if (!nv_cache_find_smallest(ctx->pinned_cache, ctx->pinned_cache_count,
+                                &min_idx, &min_size))
+        return -1;
+    if (rounded <= min_size) {
+        cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;
+        return cr == CUDA_SUCCESS ? 0 : -1;
+    }
+    cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ctx->pinned_cache[min_idx].ptr) :
+         (CUresult)-1;
+    if (cr != CUDA_SUCCESS)
+        return -1;
+    ctx->pinned_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };
     return 0;
 }
 
@@ -2884,24 +3131,24 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
     }
     if (st == NVJPEG2K_STATUS_ARCH_MISMATCH) {
         av_log(avctx, AV_LOG_INFO, "nvjpeg2k: GPU architecture is not supported\n");
-        cuda_leave(ctx, saved, switched);
+        cuda_leave(avctx, ctx, saved, switched);
         return AVERROR_DECODER_NOT_FOUND;
     }
     if (st != NVJPEG2K_STATUS_SUCCESS) {
         av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: CreateSimple failed (%d)\n", (int)st);
-        cuda_leave(ctx, saved, switched);
+        cuda_leave(avctx, ctx, saved, switched);
         return AVERROR_EXTERNAL;
     }
     st = ctx->fn.DecodeStateCreate(ctx->handle, &ctx->decode_state);
     if (st != NVJPEG2K_STATUS_SUCCESS) {
         av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: DecodeStateCreate failed (%d)\n", (int)st);
-        cuda_leave(ctx, saved, switched);
+        cuda_leave(avctx, ctx, saved, switched);
         return AVERROR_EXTERNAL;
     }
     st = ctx->fn.StreamCreate(&ctx->jpeg_stream);
     if (st != NVJPEG2K_STATUS_SUCCESS) {
         av_log(avctx, AV_LOG_ERROR, "nvjpeg2k: StreamCreate failed (%d)\n", (int)st);
-        cuda_leave(ctx, saved, switched);
+        cuda_leave(avctx, ctx, saved, switched);
         return AVERROR_EXTERNAL;
     }
     if (ctx->fn.StreamCreateCU && ctx->fn.StreamDestroyCU && ctx->fn.StreamSynchronize) {
@@ -2923,7 +3170,8 @@ static av_cold int nvjpeg2k_decode_init(AVCodecContext *avctx)
         if (cr != CUDA_SUCCESS)
             ctx->sync_event = NULL;
     }
-    cuda_leave(ctx, saved, switched);
+    if (cuda_leave(avctx, ctx, saved, switched) < 0)
+        return AVERROR_EXTERNAL;
     av_log(avctx, AV_LOG_INFO,
            "nvjpeg2k: GPU JPEG 2000 decoder ready [nvjpeg2k-autotune-gpu-ready] "
            "(nvJPEG2000 %d.%d.%d, CUDA device %d)\n",
@@ -3016,6 +3264,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         if (status_is_unsupported(st)) {
             fallback = 1;
             sticky = 1;
+        } else if (status_is_allocator_failure(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: allocator failure during StreamParse, using software fallback\n");
+            fallback = 1;
+            sticky = 0;
         } else if (status_is_corrupt(st)) {
             fallback = 1;
             sticky = 0;
@@ -3036,6 +3289,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         if (status_is_unsupported(st)) {
             fallback = 1;
             sticky = 1;
+        } else if (status_is_allocator_failure(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: allocator failure during StreamGetImageInfo, using software fallback\n");
+            fallback = 1;
+            sticky = 0;
         } else if (status_is_corrupt(st)) {
             fallback = 1;
             sticky = 0;
@@ -3070,6 +3328,12 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             if (status_is_unsupported(st)) {
                 fallback = 1;
                 sticky = 1;
+            } else if (status_is_allocator_failure(st)) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: allocator failure during StreamGetImageComponentInfo, "
+                       "using software fallback\n");
+                fallback = 1;
+                sticky = 0;
             } else if (status_is_corrupt(st)) {
                 fallback = 1;
                 sticky = 0;
@@ -3112,6 +3376,13 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 fallback = 1;
                 sticky = 1;
                 goto done;
+            } else if (st != NVJPEG2K_STATUS_SUCCESS && status_is_allocator_failure(st)) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: allocator failure during StreamGetComponentNLTInfo, "
+                       "using software fallback\n");
+                fallback = 1;
+                sticky = 0;
+                goto done;
             } else if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
                 av_log(avctx, AV_LOG_WARNING,
                        "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
@@ -3126,6 +3397,13 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     nvjpeg2kColorSpace_t jp2_cs = NVJPEG2K_COLORSPACE_UNKNOWN;
     if (have_meta && ctx->fn.StreamGetColorSpace) {
         st = ctx->fn.StreamGetColorSpace(ctx->jpeg_stream, &jp2_cs);
+        if (st != NVJPEG2K_STATUS_SUCCESS && status_is_allocator_failure(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: allocator failure during StreamGetColorSpace, using software fallback\n");
+            fallback = 1;
+            sticky = 0;
+            goto done;
+        }
         if (st != NVJPEG2K_STATUS_SUCCESS && status_is_unknown(st)) {
             av_log(avctx, AV_LOG_WARNING,
                    "nvjpeg2k: unknown nvjpeg2k status (%d), falling back to software jpeg2000\n",
@@ -3260,12 +3538,16 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     bpp = prec <= 8 ? 1 : 2;
     if (use_hw && (pix_fmt == AV_PIX_FMT_XYZ12LE ||
                    pix_fmt == AV_PIX_FMT_YA8 || pix_fmt == AV_PIX_FMT_YA16LE)) {
-        free_sysmem_packed(ctx);
+        ret = free_sysmem_packed(ctx);
+        if (ret < 0)
+            goto done;
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
         if (ret < 0)
             goto done;
     } else if (use_hw) {
-        free_device_mem(ctx);
+        ret = free_device_mem(ctx);
+        if (ret < 0)
+            goto done;
     } else if (pix_fmt == AV_PIX_FMT_XYZ12LE && prepare_xyz12_pack_kernel(avctx, ctx)) {
         uint32_t pw = comp_info[0].component_width;
         uint32_t ph = comp_info[0].component_height;
@@ -3290,9 +3572,16 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             goto done;
         if (!ctx->sysmem_packed_dev || ctx->sysmem_packed_size < packed_total) {
             CUdeviceptr new_dev = 0;
+            if (ctx->sysmem_packed_dev) {
+                ret = cuda_free_device_checked(ctx, ctx->sysmem_packed_dev,
+                                               "decode_packet/replace_packed_device");
+                if (ret < 0)
+                    goto done;
+                ctx->sysmem_packed_dev = 0;
+                ctx->sysmem_packed_pitch = 0;
+                ctx->sysmem_packed_size = 0;
+            }
             if (ctx->fn.MemAlloc && ctx->fn.MemAlloc(&new_dev, packed_total) == CUDA_SUCCESS && new_dev) {
-                if (ctx->sysmem_packed_dev && ctx->fn.MemFree)
-                    ctx->fn.MemFree(ctx->sysmem_packed_dev);
                 ctx->sysmem_packed_dev = new_dev;
                 ctx->sysmem_packed_size = packed_total;
             }
@@ -3312,9 +3601,15 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         if (!sysmem_zc_xyz12) {
             if (!ctx->sysmem_packed_host || ctx->sysmem_packed_host_size < packed_total) {
                 void *new_host = NULL;
+                if (ctx->sysmem_packed_host) {
+                    ret = cuda_free_host_checked(ctx, ctx->sysmem_packed_host,
+                                                 "decode_packet/replace_packed_host");
+                    if (ret < 0)
+                        goto done;
+                    ctx->sysmem_packed_host = NULL;
+                    ctx->sysmem_packed_host_size = 0;
+                }
                 if (ctx->fn.MemAllocHost && ctx->fn.MemAllocHost(&new_host, packed_total) == CUDA_SUCCESS && new_host) {
-                    if (ctx->sysmem_packed_host && ctx->fn.MemFreeHost)
-                        ctx->fn.MemFreeHost(ctx->sysmem_packed_host);
                     ctx->sysmem_packed_host = new_host;
                     ctx->sysmem_packed_host_size = packed_total;
                 }
@@ -3324,14 +3619,18 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 ctx->sysmem_packed_pitch = packed_pitch;
                 sysmem_gpu_xyz12 = 1;
             } else {
-                free_sysmem_packed(ctx);
+                ret = free_sysmem_packed(ctx);
+                if (ret < 0)
+                    goto done;
                 ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
                 if (ret < 0)
                     goto done;
             }
         }
     } else {
-        free_sysmem_packed(ctx);
+        ret = free_sysmem_packed(ctx);
+        if (ret < 0)
+            goto done;
         ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
         if (ret < 0)
             goto done;
@@ -3394,6 +3693,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             /* Decode() can reject frame-level coding parameters that are not
              * part of the SIZ signature.  Fall back for this packet, then
              * retry CUDA on the next one with the same component layout. */
+            sticky = 0;
+        } else if (status_is_allocator_failure(st)) {
+            av_log(avctx, AV_LOG_WARNING,
+                   "nvjpeg2k: allocator failure during Decode, using software fallback\n");
+            fallback = 1;
             sticky = 0;
         } else if (status_is_corrupt(st)) {
             fallback = 1;
@@ -3659,23 +3963,44 @@ done:
         }
     }
     if (fallback && sticky && sig.valid) {
-        free_device_mem(ctx);
-        for (int i = 0; i < ctx->dev_cache_count; i++) {
-            if (ctx->dev_cache[i].ptr && ctx->fn.MemFree)
-                ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[i].ptr);
+        int cleanup_ret = free_device_mem(ctx);
+        if (cleanup_ret < 0) {
+            av_log(avctx, AV_LOG_ERROR,
+                   "nvjpeg2k: failed to release decoder-owned CUDA buffers during fallback\n");
+            ret = cleanup_ret;
+            fallback = 0;
+            sticky = 0;
         }
-        ctx->dev_cache_count = 0;
-        for (int i = 0; i < ctx->pinned_cache_count; i++) {
-            if (ctx->pinned_cache[i].ptr && ctx->fn.MemFreeHost)
-                ctx->fn.MemFreeHost(ctx->pinned_cache[i].ptr);
+        cleanup_ret = free_device_cache(ctx);
+        if (cleanup_ret < 0) {
+            av_log(avctx, AV_LOG_ERROR,
+                   "nvjpeg2k: failed to release decoder device cache during fallback\n");
+            ret = cleanup_ret;
+            fallback = 0;
+            sticky = 0;
         }
-        ctx->pinned_cache_count = 0;
+        cleanup_ret = free_pinned_cache(ctx);
+        if (cleanup_ret < 0) {
+            av_log(avctx, AV_LOG_ERROR,
+                   "nvjpeg2k: failed to release decoder pinned cache during fallback\n");
+            ret = cleanup_ret;
+            fallback = 0;
+            sticky = 0;
+        }
         nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
     }
     if (ret < 0 && !fallback)
         av_frame_unref(frame);
     av_buffer_unref(&zc_buf_ref);
-    cuda_leave(ctx, saved, switched);
+    {
+        int leave_ret = cuda_leave(avctx, ctx, saved, switched);
+        if (leave_ret < 0) {
+            av_frame_unref(frame);
+            *got_frame = 0;
+            ret = leave_ret;
+            fallback = 0;
+        }
+    }
     if (fallback)
         ret = sw_fallback(avctx, ctx, frame, got_frame, avpkt, &sig);
     return ret;
@@ -3717,6 +4042,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     int in_context = 0;
     int cleanup_cuda = 0;
     int retain_cuda_dlls = 0;
+    int close_ret = 0;
 
     if (ctx->dtoh_calls || ctx->pack_calls)
         av_log(avctx, AV_LOG_INFO,
@@ -3800,33 +4126,55 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: nvjpeg2kDestroy failed (%d)\n", (int)st);
             ctx->handle = NULL;
         }
-        free_device_mem(ctx);
-        for (int i = 0; i < ctx->dev_cache_count; i++) {
-            if (ctx->dev_cache[i].ptr && ctx->fn.MemFree)
-                ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[i].ptr);
+        {
+            int cleanup_ret = free_device_mem(ctx);
+            if (cleanup_ret < 0) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: failed to release decoder-owned CUDA buffers during close\n");
+                close_ret = cleanup_ret;
+                retain_cuda_dlls = 1;
+            }
+            cleanup_ret = free_device_cache(ctx);
+            if (cleanup_ret < 0) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: failed to release decoder device cache during close\n");
+                close_ret = close_ret < 0 ? close_ret : cleanup_ret;
+                retain_cuda_dlls = 1;
+            }
+            cleanup_ret = free_pinned_cache(ctx);
+            if (cleanup_ret < 0) {
+                av_log(avctx, AV_LOG_WARNING,
+                       "nvjpeg2k: failed to release decoder pinned cache during close\n");
+                close_ret = close_ret < 0 ? close_ret : cleanup_ret;
+                retain_cuda_dlls = 1;
+            }
         }
-        ctx->dev_cache_count = 0;
-        for (int i = 0; i < ctx->pinned_cache_count; i++) {
-            if (ctx->pinned_cache[i].ptr && ctx->fn.MemFreeHost)
-                ctx->fn.MemFreeHost(ctx->pinned_cache[i].ptr);
-        }
-        ctx->pinned_cache_count = 0;
         {
             NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
             if (tstate && tstate->pinned_frame_pool_ref) {
                 NVJPEG2KPinnedFramePool *pool =
                     (NVJPEG2KPinnedFramePool *)tstate->pinned_frame_pool_ref->data;
+                int pool_free_failed = 0;
                 ff_mutex_lock(&pool->mutex);
                 pool->closed = 1;
                 if (!pool->retain_on_error && pool->mem_free_host) {
                     for (int i = 0; i < pool->count; i++) {
-                        if (pool->slots[i])
-                            pool->mem_free_host(pool->slots[i]);
+                        if (pool->slots[i] &&
+                            pool->mem_free_host(pool->slots[i]) != CUDA_SUCCESS)
+                            pool_free_failed = 1;
                     }
+                    if (pool_free_failed)
+                        pool->retain_on_error = 1;
                     pool->count = 0;
                     pool->total_bytes = 0;
                 }
                 ff_mutex_unlock(&pool->mutex);
+                if (pool_free_failed) {
+                    av_log(avctx, AV_LOG_WARNING,
+                           "nvjpeg2k: failed to release pinned frame pool during close\n");
+                    close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                    retain_cuda_dlls = 1;
+                }
             }
         }
     } else {
@@ -3856,8 +4204,13 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
          * not been established. */
     }
 
-    /* Restore prior context only if we switched away from a different context */
-    cuda_leave(ctx, saved, switched);
+    /* Restore prior context only if we switched away from a different context. */
+    if (cuda_leave(avctx, ctx, saved, switched) < 0) {
+        av_log(avctx, AV_LOG_WARNING,
+               "nvjpeg2k: failed to restore the previous CUDA context during close\n");
+        close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+        retain_cuda_dlls = 1;
+    }
 
     if (ctx->cuda_ctx && ctx->owns_cuda_ctx && !retain_cuda_dlls && ctx->fn.PrimaryCtxRelease) {
         ctx->fn.PrimaryCtxRelease(ctx->cuda_dev);
@@ -3880,7 +4233,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     nvapi_restore_pstate(avctx, ctx);
     av_buffer_unref(&ctx->thread_state_ref);
 
-    return 0;
+    return close_ret;
 }
 
 static int nvjpeg2k_update_thread_context(AVCodecContext *dst,
