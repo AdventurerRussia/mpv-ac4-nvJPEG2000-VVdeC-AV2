@@ -1,4 +1,4 @@
-## v3.2.3 — automatic ProRes Vulkan Video playback
+## v3.2.3 — automatic ProRes Vulkan Video playback with GPU hardware acceleration
 
 ### Improvements
 
