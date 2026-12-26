@@ -41,6 +41,7 @@ options.read_options(o, "jpeg2000-autotune")
 
 local active_job
 local active_hook
+local active_hook_deferred = false
 local session = 0
 local applied_override
 local gpu_signature
@@ -410,7 +411,9 @@ end
 local function cancel_deferred_load()
     local hook = active_hook
     active_hook = nil
-    if not hook then
+    local was_deferred = active_hook_deferred
+    active_hook_deferred = false
+    if not hook or not was_deferred then
         return
     end
 
@@ -1747,7 +1750,11 @@ local function finish_hook(hook, my_session)
         return
     end
     active_hook = nil
-    hook:cont()
+    local was_deferred = active_hook_deferred
+    active_hook_deferred = false
+    if was_deferred then
+        hook:cont()
+    end
 end
 
 local function apply_fallback(hook, my_session, reason)
@@ -2268,14 +2275,12 @@ end)
 -- classification is therefore used before the decoder and VO are initialized.
 -- Priority 10 runs before the JPEG 2000 tuning hook at priority 40.
 mp.add_hook("on_load", 10, function(hook)
-    hook:defer()
     local ok, error_message = pcall(function()
         detect_prores_vulkan(mp.get_property("path", ""))
     end)
     if not ok then
         msg.warn("prores-vulkan: detection failed: " .. tostring(error_message))
     end
-    hook:cont()
 end)
 
 mp.add_hook("on_load", 40, function(hook)
@@ -2290,8 +2295,11 @@ mp.add_hook("on_load", 40, function(hook)
 
     -- video-format is not populated at on_load in this mpv generation, so
     -- ffprobe is deliberately used to avoid probing non-JPEG2000 videos.
+    -- The probe is deliberately backgrounded. Keeping this hook deferred
+    -- makes mpv wait for ffprobe/ffmpeg during shutdown, so the player cannot
+    -- close while the first profile is being measured.
     active_hook = hook
-    hook:defer()
+    active_hook_deferred = false
     local my_session = session
     start_autotune(hook, my_session, path)
 end)
