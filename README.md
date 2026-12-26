@@ -168,7 +168,7 @@ player's power-profile management.
 
 ### VVdeC
 
-`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The optional mpv priority patch is `patches/mpv-0.42.0-libvvdec-priority.patch`. VVdeC's availability and thread behavior depend on the libraries and build flags used.
+`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The optional mpv priority patch is `patches/mpv-0.42.0-libvvdec-priority.patch`. The exact VVdeC source revision used for the maintained build is recorded in [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). VVdeC's availability and thread behavior depend on the libraries and build flags used.
 
 ### AV2 / dav2d
 
@@ -209,10 +209,11 @@ git apply ../patches/ffmpeg-9.0.2-libdav2d.patch
 
 Applying all four patches must be verified against the exact FFmpeg source version. If a patch is not used, omit it and the corresponding `--enable-*` configure option.
 
-Build VVdeC before enabling `--enable-libvvdec`:
+Build the pinned VVdeC revision before enabling `--enable-libvvdec`:
 
 ```bash
-git clone --depth 1 https://github.com/fraunhoferhhi/vvdec.git
+git clone https://github.com/fraunhoferhhi/vvdec.git
+git -C vvdec checkout --detach 00607ca1ecde3d8c7c1315450053edfaea13eec6
 cmake -B vvdec/build -S vvdec \
     -G Ninja \
     -DBUILD_SHARED_LIBS=ON \

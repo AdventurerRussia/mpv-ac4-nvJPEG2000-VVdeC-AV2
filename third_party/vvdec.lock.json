@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "VVdeC",
+  "repository": "https://github.com/fraunhoferhhi/vvdec.git",
+  "commit": "00607ca1ecde3d8c7c1315450053edfaea13eec6",
+  "version": "3.4.0-dev",
+  "license": "Clear BSD License",
+  "license_file": "LICENSE.txt"
+}
