@@ -104,14 +104,15 @@ Copy-Item "$PLAYER_DIR\mpv-document.ico" "$STAGE_DIR\$INNER_DIR\" -Force
 # Copy installer scripts
 Copy-Item "$PLAYER_DIR\installer" "$STAGE_DIR\$INNER_DIR\installer" -Recurse -Force
 
-# The bundled Lua tuner is a first-party part of this portable build. It is
-# loaded by mpv/mpv.conf from the shared root scripts directory and only
-# activates for local JPEG 2000 files on an NVIDIA system.
+# The bundled Lua tuner/selector is a first-party part of this portable build.
+# It is loaded by mpv/mpv.conf from the shared root scripts directory. JPEG
+# 2000 files use its CUDA thread tuner; local ProRes files can select Vulkan
+# Video before decoder initialization.
 if (-not (Test-Path -LiteralPath $AUTOTUNE_SCRIPT)) {
     throw "JPEG 2000 autotuner script is missing: $AUTOTUNE_SCRIPT"
 }
 Copy-Item $AUTOTUNE_SCRIPT "$STAGE_DIR\$INNER_DIR\scripts\jpeg2000_autotune.lua" -Force
-Write-Host "  Copied: scripts\jpeg2000_autotune.lua"
+Write-Host "  Copied: scripts\jpeg2000_autotune.lua (JPEG 2000 tuner + ProRes Vulkan selector)"
 
 # Copy base DLLs from player dir, then override with freshly built FFmpeg/decoder DLLs
 $dlls = Get-ChildItem "$PLAYER_DIR" -Force | Where-Object { $_.Extension -eq '.dll' }

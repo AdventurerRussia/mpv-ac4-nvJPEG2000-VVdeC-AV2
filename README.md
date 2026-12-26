@@ -61,9 +61,13 @@ The decoder preserves embedded JP2 ICC profiles and Digital Cinema XYZ color met
 
 #### JPEG 2000 thread autotuning
 
-The portable package automatically loads `scripts/jpeg2000_autotune.lua`. For eligible local JPEG 2000 files, it uses the bundled FFmpeg tools to probe GPU decoding with several thread counts, applies a result to `hwdec-threads`, and can cache it in `mpv/jpeg2000-thread-cache.json` for similar stream and GPU profiles. Press **F1** to show or hide the report, including probe results, decoder transfer evidence, live renderer status, NVAPI power-profile status and available NVIDIA telemetry. Probe transfer counters and live renderer status describe separate stages of playback.
+The portable package automatically loads `scripts/jpeg2000_autotune.lua`. For eligible local JPEG 2000 files, it uses the bundled FFmpeg tools to probe GPU decoding with several thread counts, applies a result to `hwdec-threads`, and can cache it in `mpv/jpeg2000-thread-cache.json` for similar stream and GPU profiles. The same reviewed script detects local ProRes before decoder initialization and temporarily selects mpv's Vulkan Video path (`hwdec=vulkan`, `gpu-api=vulkan`, `gpu-context=winvk`), restoring the configured options when playback ends. Press **F1** to show or hide the JPEG 2000 report, including probe results, decoder transfer evidence, live renderer status, NVAPI power-profile status and available NVIDIA telemetry. Probe transfer counters and live renderer status describe separate stages of playback.
 
-Autotuning requires the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them it stops instead of selecting another copy from `PATH`. `nvidia-smi.exe` is optional and is used for telemetry. The script respects a manual thread-count change made during playback.
+Autotuning and ProRes detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. `nvidia-smi.exe` is optional and is used for telemetry. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
+
+#### ProRes Vulkan Video
+
+The release profile uses D3D11 for ordinary playback. Opening a local ProRes file invokes the reviewed script before mpv creates the decoder, so supported NVIDIA drivers can use Vulkan Video without a separate launcher or per-file profile. The renderer is returned to the portable D3D11 defaults when the file ends or the next file starts.
 
 ### Fraunhofer VVdeC for H.266 / VVC
 
@@ -118,7 +122,7 @@ MPV-AC4-nvJPEG2000-Windows-x64/
 └── *.dll
 ```
 
-`scripts/` contains the bundled JPEG 2000 autotuner, which mpv loads automatically. `script-opts/`, `fonts/`, and `shaders/` are available for user configuration. The exact contents of an archive can be checked after extraction.
+`scripts/` contains the bundled JPEG 2000 autotuner and ProRes Vulkan selector, which mpv loads automatically. `script-opts/`, `fonts/`, and `shaders/` are available for user configuration. The exact contents of an archive can be checked after extraction.
 
 ---
 
@@ -292,7 +296,7 @@ powershell -ExecutionPolicy Bypass -File R:\agent\prepare_release.ps1 -Version <
 This runs the preflight, regression tests, sample verification, recursive DLL
 audit, and standard Deflate ZIP packaging. Historical one-off packaging
 helpers are no longer maintained; release builds use the scripts under
-`agent/` (while `scripts/` holds the bundled `jpeg2000_autotune.lua`).
+`agent/` (while `scripts/` holds the bundled `jpeg2000_autotune.lua` autotuner and ProRes selector).
 
 ---
 

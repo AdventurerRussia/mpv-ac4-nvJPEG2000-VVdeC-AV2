@@ -1,4 +1,5 @@
--- JPEG 2000 GPU thread autotuner for the MPV AC-4 portable build.
+-- JPEG 2000 GPU thread autotuner and ProRes Vulkan selector for the MPV AC-4
+-- portable build.
 --
 -- The tuner runs before mpv opens the current file.  It uses the bundled
 -- FFmpeg tools to measure a short CUDA/null-output decode at a small set of
@@ -8,6 +9,8 @@
 -- reuse the tuned thread count immediately without storing file paths.
 -- During a probe it shows an ASS report with progress, zero-copy evidence and
 -- sampled NVIDIA utilization/power telemetry.
+-- For local ProRes files it selects mpv's Vulkan Video decoder before the
+-- decoder is created, then restores the configured D3D11 options at file end.
 
 local mp = require "mp"
 local msg = require "mp.msg"
@@ -32,6 +35,7 @@ local o = {
     ffmpeg_path = "auto",
     ffprobe_path = "auto",
     show_osd = true,
+    prores_vulkan = true,
 }
 options.read_options(o, "jpeg2000-autotune")
 
@@ -45,6 +49,7 @@ local gpu_probe_time
 local tool_cache = {}
 local tool_cache_time = {}
 local stream_cache = {}
+local prores_saved_options
 local report_overlay
 local power_profile_log_capture_available = false
 local power_profile_timeout
@@ -1570,6 +1575,114 @@ local function stream_cache_key(path)
     return path .. "|" .. file_token(path)
 end
 
+local prores_vulkan_properties = {
+    {name = "hwdec", value = "vulkan"},
+    {name = "gpu-api", value = "vulkan"},
+    {name = "gpu-context", value = "winvk"},
+}
+
+local function restore_prores_vulkan_options()
+    local saved = prores_saved_options
+    if not saved then
+        return
+    end
+
+    for _, item in ipairs(prores_vulkan_properties) do
+        local current = mp.get_property(item.name, "")
+        -- Preserve an explicit user change made while the ProRes file was
+        -- playing. Restore only options that still carry our override.
+        if current == item.value then
+            mp.set_property(item.name, saved[item.name])
+        else
+            msg.verbose("prores-vulkan: keeping user change to " .. item.name)
+        end
+    end
+    msg.info("prores-vulkan: restored the configured video options")
+    prores_saved_options = nil
+end
+
+local function select_prores_vulkan()
+    if prores_saved_options then
+        return true
+    end
+
+    local saved = {}
+    for _, item in ipairs(prores_vulkan_properties) do
+        saved[item.name] = mp.get_property(item.name, "")
+    end
+    prores_saved_options = saved
+
+    local failed = {}
+    for _, item in ipairs(prores_vulkan_properties) do
+        mp.set_property(item.name, item.value)
+        if mp.get_property(item.name, "") ~= item.value then
+            failed[#failed + 1] = item.name
+        end
+    end
+
+    if #failed > 0 then
+        msg.warn("prores-vulkan: could not set " .. table.concat(failed, ", "))
+        return false
+    end
+
+    msg.info("prores-vulkan: selected Vulkan Video for ProRes"
+        .. " (hwdec=vulkan, gpu-api=vulkan, gpu-context=winvk)")
+    return true
+end
+
+local function detect_prores_vulkan(path)
+    if not o.enabled or not o.prores_vulkan then
+        return
+    end
+    if not path or path == "" or path:match("^%a[%w+.-]*://") then
+        return
+    end
+
+    local ffprobe = find_tool(o.ffprobe_path, "ffprobe.exe")
+    if not ffprobe then
+        msg.verbose("prores-vulkan: bundled ffprobe is unavailable")
+        return
+    end
+
+    local result
+    local ok, error_message = pcall(function()
+        result = mp.command_native({
+            _name = "subprocess",
+            playback_only = false,
+            capture_stdout = true,
+            capture_stderr = true,
+            args = {
+                ffprobe,
+                "-v", "error",
+                "-probesize", "1M",
+                "-analyzeduration", "1M",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=codec_name",
+                "-of", "default=nw=1:nk=1",
+                "-i", path,
+            },
+        })
+    end)
+    if not ok then
+        msg.warn("prores-vulkan: ffprobe failed: " .. tostring(error_message))
+        return
+    end
+    if not result or result.status ~= 0 then
+        msg.verbose("prores-vulkan: ffprobe did not classify the file")
+        return
+    end
+
+    local codec = trim(result.stdout):lower()
+    if codec ~= "prores" then
+        return
+    end
+
+    -- The JPEG 2000 hook runs later at priority 40. Mark ProRes as a known
+    -- non-JPEG 2000 stream so that hook does not launch a second ffprobe.
+    stream_cache[stream_cache_key(path)] = false
+    select_prores_vulkan()
+end
+
 local function finish_hook(hook, my_session)
     if active_hook ~= hook or my_session ~= session then
         return
@@ -2068,6 +2181,7 @@ mp.register_event("start-file", function()
     reset_power_profile_status()
     active_hook = nil
     restore_override()
+    restore_prores_vulkan_options()
 end)
 
 mp.register_event("end-file", function()
@@ -2075,6 +2189,21 @@ mp.register_event("end-file", function()
     cancel_active_job()
     reset_gpu_monitor()
     restore_override()
+    restore_prores_vulkan_options()
+end)
+
+-- mpv has not populated video-format yet at on_load. A short local ffprobe
+-- classification is therefore used before the decoder and VO are initialized.
+-- Priority 10 runs before the JPEG 2000 tuning hook at priority 40.
+mp.add_hook("on_load", 10, function(hook)
+    hook:defer()
+    local ok, error_message = pcall(function()
+        detect_prores_vulkan(mp.get_property("path", ""))
+    end)
+    if not ok then
+        msg.warn("prores-vulkan: detection failed: " .. tostring(error_message))
+    end
+    hook:cont()
 end)
 
 mp.add_hook("on_load", 40, function(hook)
@@ -2101,4 +2230,5 @@ msg.info("jpeg2000-autotune: enabled=" .. tostring(o.enabled)
     .. ", candidates=" .. tostring(o.candidates)
     .. ", repeats=" .. tostring(probe_repeat_count())
     .. ", margin=" .. tostring(selection_margin_fraction())
-    .. ", budget=" .. tostring(probe_budget_seconds()) .. "s")
+    .. ", budget=" .. tostring(probe_budget_seconds()) .. "s"
+    .. ", prores_vulkan=" .. tostring(o.prores_vulkan))
