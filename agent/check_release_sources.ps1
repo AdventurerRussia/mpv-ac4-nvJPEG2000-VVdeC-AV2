@@ -76,6 +76,7 @@ foreach ($name in @('ac4_parser.c','ac4dec.c','ac4dec_data.h','av2_parser.c',
 foreach ($name in @('ffmpeg-9.0.2-nvjpeg2k.patch','ffmpeg-9.0.2-ac4.patch',
                     'ffmpeg-9.0.2-libdav2d.patch','mpv-0.42.0-libvvdec-priority.patch',
                     'mpv-0.42.0-nvjpeg2k-zero-copy.patch','mpv-0.42.0-nvapi-power-profile.patch',
+                    'mpv-0.42.0-av2.patch',
                     'mpv-0.42.0-cuda-d3d11-interop.patch')) {
     Assert-SameText (Join-Path $ProjectRoot "patches\$name") (Join-Path $mirror "patches\$name")
 }
@@ -97,7 +98,22 @@ if ($diffCode -ne 0 -or $headerCode -ne 1 -or -not $diff.Count -or -not $header.
 $generated = @($diff + $header | ForEach-Object { ($_.ToString() -replace "`r$", '') -replace '[ \t]+$', '' } |
     Where-Object { $_ -notmatch '^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$' })
 $patchPath = Join-Path $mirror 'patches\ffmpeg-9.0.2-nvjpeg2k.patch'
-$saved = @((Read-Normalized $patchPath) -split "`n" | Where-Object { $_ -notmatch '^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$' })
+$savedAll = @((Read-Normalized $patchPath) -split "`n" | Where-Object { $_ -notmatch '^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$' })
+# The central FFmpeg registration hunks belong to the nvJPEG2000 patch, but
+# also touch files that are changed by AC-4/VVdeC/dav2d patches. Compare the
+# generated decoder diff after dropping those two explicit registration
+# sections; T67 and T74 verify their placement and final source parity.
+$saved = [Collections.Generic.List[string]]::new()
+$skipSection = $false
+foreach ($line in $savedAll) {
+    if ($line -match '^diff --git a/(libavcodec/Makefile|libavcodec/allcodecs\.c) b/\1$') {
+        $skipSection = $true
+        continue
+    }
+    if ($line -match '^diff --git ') { $skipSection = $false }
+    if (-not $skipSection) { $saved.Add($line) }
+}
+$saved = @($saved)
 if ($saved.Count -gt 0 -and $saved[-1] -eq '') {
     $saved = if ($saved.Count -gt 1) { @($saved[0..($saved.Count - 2)]) } else { @() }
 }
@@ -119,6 +135,11 @@ $ffmpegChain = Join-Path $ProjectRoot 'tests\test_t67_ffmpeg_patch_chain.ps1'
 if (-not (Test-Path -LiteralPath $ffmpegChain -PathType Leaf)) { throw "Missing FFmpeg patch-chain test: $ffmpegChain" }
 & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $ffmpegChain -ProjectRoot $ProjectRoot
 if ($LASTEXITCODE -ne 0) { throw "FFmpeg patch-chain/source parity check failed (exit $LASTEXITCODE)" }
+
+$patchSeparation = Join-Path $ProjectRoot 'tests\test_t74_patch_separation.ps1'
+if (-not (Test-Path -LiteralPath $patchSeparation -PathType Leaf)) { throw "Missing patch-separation test: $patchSeparation" }
+& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $patchSeparation
+if ($LASTEXITCODE -ne 0) { throw "Patch separation check failed (exit $LASTEXITCODE)" }
 
 # The workspace itself is not a Git repository; check every tracked mirrored
 # test and helper against its workspace source so uncommitted edits cannot hide

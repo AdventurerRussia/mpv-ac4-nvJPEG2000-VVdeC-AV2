@@ -9,6 +9,7 @@ $patches = @(
     (Join-Path $patchRoot 'mpv-0.42.0-libvvdec-priority.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-nvjpeg2k-zero-copy.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-nvapi-power-profile.patch'),
+    (Join-Path $patchRoot 'mpv-0.42.0-av2.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-cuda-d3d11-interop.patch')
 )
 $expected = @($patches | ForEach-Object { [IO.Path]::GetFileName($_) })
@@ -51,8 +52,8 @@ foreach ($patch in $patches) {
     }
 }
 
-$d3d11Patch = Get-Content -LiteralPath $patches[3] -Raw
-$allowed = @('demux/demux_lavf.c', 'demux/demux_mkv.c', 'meson.build', 'video/out/hwdec/hwdec_cuda.c', 'video/out/hwdec/hwdec_cuda.h',
+$d3d11Patch = Get-Content -LiteralPath $patches[4] -Raw
+$allowed = @('meson.build', 'video/out/hwdec/hwdec_cuda.c', 'video/out/hwdec/hwdec_cuda.h',
     'video/out/hwdec/hwdec_cuda_d3d11.c', 'video/out/hwdec/hwdec_cuda_gl.c', 'video/out/hwdec/hwdec_cuda_vk.c')
 $headers = @($d3d11Patch -split '\r?\n' | Where-Object { $_ -match '^diff --git ' })
 foreach ($header in $headers) {
@@ -60,6 +61,13 @@ foreach ($header in $headers) {
         $Matches[1] -cne $Matches[2] -or $Matches[1] -cnotin $allowed) {
         throw "T27 CUDA-D3D11 patch has an unexpected hunk: $header"
     }
+}
+
+$av2Patch = Get-Content -LiteralPath $patches[3] -Raw
+$av2Headers = @($av2Patch -split '\r?\n' | Where-Object { $_ -match '^diff --git ' })
+if ((Compare-Object @('diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c',
+                      'diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c') $av2Headers)) {
+    throw 'T27 AV2 patch must contain only the Matroska and lavf demuxer hunks'
 }
 
 New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null

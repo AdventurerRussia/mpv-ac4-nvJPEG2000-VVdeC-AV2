@@ -122,7 +122,7 @@ function Get-AffectedPlan {
         } elseif ($change.Repository -eq 'mpv') {
             if ($path -match 'video/out/hwdec|video/decode|player/nvapi|options/options') {
                 $buildMpv = $true
-                Add-TestIds $testIds @('T25', 'T26', 'T29', 'T30', 'T31', 'T32', 'T33', 'T71')
+                Add-TestIds $testIds @('T25', 'T26', 'T29', 'T30', 'T31', 'T32', 'T33', 'T71', 'T72')
             } elseif ($path -match 'demux/') {
                 $buildMpv = $true
                 Add-TestIds $testIds @('T30')

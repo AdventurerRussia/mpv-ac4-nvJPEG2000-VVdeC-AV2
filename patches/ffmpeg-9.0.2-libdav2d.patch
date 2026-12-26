@@ -37,14 +37,6 @@ diff --git a/configure b/configure
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
-@@ -511,6 +511,7 @@
-                                           jpeg2000dwt.o
- OBJS-$(CONFIG_JPEG2000_DECODER)        += jpeg2000dec.o jpeg2000.o jpeg2000dsp.o \
-                                           jpeg2000dwt.o mqcdec.o mqc.o jpeg2000htdec.o
-+OBJS-$(CONFIG_JPEG2000_NVJPEG_DECODER) += nvjpeg2kdec.o
- OBJS-$(CONFIG_JPEGLS_DECODER)          += jpeglsdec.o jpegls.o
- OBJS-$(CONFIG_JPEGLS_ENCODER)          += jpeglsenc.o jpegls.o
- OBJS-$(CONFIG_JV_DECODER)              += jvdec.o
 @@ -1173,6 +1174,7 @@
  OBJS-$(CONFIG_LIBCODEC2_DECODER)          += libcodec2.o
  OBJS-$(CONFIG_LIBCODEC2_ENCODER)          += libcodec2.o
@@ -64,14 +56,6 @@ diff --git a/libavcodec/Makefile b/libavcodec/Makefile
 diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
 --- a/libavcodec/allcodecs.c
 +++ b/libavcodec/allcodecs.c
-@@ -179,6 +179,7 @@
- extern const FFCodec ff_interplay_video_decoder;
- extern const FFCodec ff_ipu_decoder;
- extern const FFCodec ff_jpeg2000_encoder;
-+extern const FFCodec ff_jpeg2000_nvjpeg_decoder;
- extern const FFCodec ff_jpeg2000_decoder;
- extern const FFCodec ff_jpegls_encoder;
- extern const FFCodec ff_jpegls_decoder;
 @@ -775,6 +776,7 @@
  extern const FFCodec ff_libcodec2_encoder;
  extern const FFCodec ff_libcodec2_decoder;

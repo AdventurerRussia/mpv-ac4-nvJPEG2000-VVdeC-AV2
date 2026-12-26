@@ -113,6 +113,9 @@ $integrationMap = @{
     'T67' = 'test_t67_ffmpeg_patch_chain'
     'T68' = 'test_t68_release_guards'
     'T71' = 'test_t71_cuda_d3d11_defects'
+    'T72' = 'test_t72_cuda_d3d11_xyz12'
+    'T73' = 'test_t73_av2_patch_separation'
+    'T74' = 'test_t74_patch_separation'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -254,7 +257,8 @@ Write-Host "==========================================================" -Foregro
 $cpuParallelTests = @(
     'test_t67_ffmpeg_patch_chain', 'test_t68_release_guards',
     'test_t60_parser_fuzz', 'test_t27_mpvs_patch_chain',
-    'test_t59_abi_vs_sdk', 'test_t29_nonwindows_options',
+    'test_t59_abi_vs_sdk', 'test_t29_nonwindows_options', 'test_t73_av2_patch_separation',
+    'test_t74_patch_separation',
     'test_t31_cuda_d3d11_audit'
 )
 $integrationTests = @(
@@ -265,7 +269,8 @@ $integrationTests = @(
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
-    'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects'
+    'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects', 'test_t72_cuda_d3d11_xyz12',
+    'test_t73_av2_patch_separation', 'test_t74_patch_separation'
 )
 $bgRuns = @()
 if ($targeted) {

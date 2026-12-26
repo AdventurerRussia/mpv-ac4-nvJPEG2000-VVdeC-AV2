@@ -196,6 +196,7 @@ $filesToSync = @(
     'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
+    'patches/mpv-0.42.0-av2.patch',
     'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
     'patches/ffmpeg-9.0.2-ac4.patch',
     'patches/ffmpeg-9.0.2-libdav2d.patch',
@@ -325,6 +326,7 @@ if (-not $Commit) {
 $stagePaths = @(
     '.gitattributes',
     'GEMINI.md',
+    'README.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
@@ -343,6 +345,7 @@ $stagePaths = @(
     'patches/mpv-0.42.0-cuda-d3d11-interop.patch',
     'patches/mpv-0.42.0-libvvdec-priority.patch',
     'patches/mpv-0.42.0-nvapi-power-profile.patch',
+    'patches/mpv-0.42.0-av2.patch',
     'patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch',
     'patches/ffmpeg-9.0.2-ac4.patch',
     'patches/ffmpeg-9.0.2-libdav2d.patch',

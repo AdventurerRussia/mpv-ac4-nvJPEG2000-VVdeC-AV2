@@ -95,7 +95,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $fixture 'patches\ffmpeg-9.0.2-nvjpeg2k.patch'), $patch)
     foreach ($name in @('ffmpeg-9.0.2-ac4.patch','ffmpeg-9.0.2-libdav2d.patch',
         'mpv-0.42.0-libvvdec-priority.patch','mpv-0.42.0-nvjpeg2k-zero-copy.patch',
-        'mpv-0.42.0-nvapi-power-profile.patch','mpv-0.42.0-cuda-d3d11-interop.patch')) {
+        'mpv-0.42.0-nvapi-power-profile.patch','mpv-0.42.0-av2.patch',
+        'mpv-0.42.0-cuda-d3d11-interop.patch')) {
         [IO.File]::WriteAllText((Join-Path $fixture "patches\$name"), "fixture`n")
     }
     Get-ChildItem -LiteralPath (Join-Path $fixture 'patches') -File | Copy-Item -Destination (Join-Path $mirror 'patches')
@@ -103,6 +104,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $fixture 'tests\test_t27_mpvs_patch_chain.ps1') -Destination (Join-Path $mirror 'tests\test_t27_mpvs_patch_chain.ps1')
     [IO.File]::WriteAllText((Join-Path $fixture 'tests\test_t67_ffmpeg_patch_chain.ps1'), "param([string]`$ProjectRoot) exit 0`n")
     Copy-Item -LiteralPath (Join-Path $fixture 'tests\test_t67_ffmpeg_patch_chain.ps1') -Destination (Join-Path $mirror 'tests\test_t67_ffmpeg_patch_chain.ps1')
+    [IO.File]::WriteAllText((Join-Path $fixture 'tests\test_t74_patch_separation.ps1'), "exit 0`n")
+    Copy-Item -LiteralPath (Join-Path $fixture 'tests\test_t74_patch_separation.ps1') -Destination (Join-Path $mirror 'tests\test_t74_patch_separation.ps1')
     [IO.File]::WriteAllText((Join-Path $fixture 'GEMINI.md'), "fixture`n")
     Copy-Item -LiteralPath (Join-Path $fixture 'GEMINI.md') -Destination (Join-Path $mirror 'GEMINI.md')
     [IO.File]::WriteAllText((Join-Path $fixture 'MPV PLAYER AC-4\scripts\jpeg2000_autotune.lua'), "fixture`n")

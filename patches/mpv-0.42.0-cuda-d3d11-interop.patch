@@ -1,15 +1,3 @@
-diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c
-index d3e565e..8c85b39 100644
---- a/demux/demux_mkv.c
-+++ b/demux/demux_mkv.c
-@@ -1625,6 +1625,7 @@ static const char *const mkv_video_tags[][2] = {
-     {"V_MPEGI/ISO/VVC",     "vvc"},
-     {"V_SNOW",              "snow"},
-     {"V_AV1",               "av1"},
-+    {"V_AV2",               "av2"},
-     {"V_PNG",               "png"},
-     {"V_AVS2",              "avs2"},
-     {"V_AVS3",              "avs3"},
 diff --git a/meson.build b/meson.build
 index 9037399..a6046ba 100644
 --- a/meson.build
@@ -196,7 +184,7 @@ index 3995f46..c322f08 100644
  static int mapper_init(struct ra_hwdec_mapper *mapper)
  {
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
-@@ -177,14 +258,28 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+@@ -177,14 +258,33 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
  
      int imgfmt = mapper->src_params.hw_subfmt;
      mapper->dst_params = mapper->src_params;
@@ -204,6 +192,11 @@ index 3995f46..c322f08 100644
 +    p->xyz12_to_rgba64 = imgfmt == pixfmt2imgfmt(AV_PIX_FMT_XYZ12LE);
 +    mapper->dst_params.imgfmt = p->xyz12_to_rgba64 ?
 +                                pixfmt2imgfmt(AV_PIX_FMT_RGBA64LE) : imgfmt;
++    if (p->xyz12_to_rgba64)
++        mapper->dst_params.repr.bits = (struct pl_bit_encoding){
++            .sample_depth = 16,
++            .color_depth = 16,
++        };
      mapper->dst_params.hw_subfmt = 0;
  
 +    if (!mapper->dst_params.imgfmt) {
@@ -768,24 +761,3 @@ index 6e642c7..d80a708 100644
              CHECK_CU(cu->cuDestroyExternalSemaphore(evk->cuda_sem));
              evk->cuda_sem = 0;
          }
-diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c
-index 1b9b087..85d1886 100644
---- a/demux/demux_lavf.c
-+++ b/demux/demux_lavf.c
-@@ -802,7 +802,15 @@ static void handle_new_stream(demuxer_t *demuxer, int i)
-         sh->codec->disp_h = codec->height;
-         sh->codec->bitrate = codec->bit_rate;
-         sh->codec->format_name = talloc_strdup(sh->codec, av_get_pix_fmt_name(codec->format));
--        if (st->avg_frame_rate.num)
-+        /* AV2 MP4 samples can contain multiple display frames, so the
-+         * sample-table average may report packet cadence (for example
-+         * 16.05 fps for a 30 fps stream). lavf's r_frame_rate is the decoded
-+         * picture rate for this codec and is available before stream probing
-+         * completes. */
-+        if (codec->codec_id == AV_CODEC_ID_AV2 &&
-+            st->r_frame_rate.num && st->r_frame_rate.den)
-+            sh->codec->fps = av_q2d(st->r_frame_rate);
-+        else if (st->avg_frame_rate.num)
-             sh->codec->fps = av_q2d(st->avg_frame_rate);
-         if (is_image(st, sh->attached_picture, priv->avif)) {
-             MP_VERBOSE(demuxer, "Assuming this is an image format.\n");

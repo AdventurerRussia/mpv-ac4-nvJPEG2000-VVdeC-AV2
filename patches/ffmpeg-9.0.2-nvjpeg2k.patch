@@ -1,3 +1,19 @@
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -513,2 +513,3 @@
+                                           jpeg2000dwt.o mqcdec.o mqc.o jpeg2000htdec.o
++OBJS-$(CONFIG_JPEG2000_NVJPEG_DECODER) += nvjpeg2kdec.o
+ OBJS-$(CONFIG_JPEGLS_DECODER)          += jpeglsdec.o jpegls.o
+
+diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -181,2 +181,3 @@
+ extern const FFCodec ff_jpeg2000_encoder;
++extern const FFCodec ff_jpeg2000_nvjpeg_decoder;
+ extern const FFCodec ff_jpeg2000_decoder;
+
 diff --git a/libavcodec/nvjpeg2k_loader.h b/libavcodec/nvjpeg2k_loader.h
 new file mode 100644
 index 00000000..44fb5352

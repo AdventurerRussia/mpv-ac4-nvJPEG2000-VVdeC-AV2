@@ -16,6 +16,30 @@ if (-not $patchContent) {
     throw 'The FFmpeg patch diff is empty; refusing to overwrite the synchronized patch.'
 }
 
+# The active FFmpeg source also contains AC4, VVdeC, dav2d and AV2 changes in
+# libavcodec/Makefile. Those hunks belong to their own patches in the release
+# chain. Keep only the nvJPEG2000 object registration here so regenerating this
+# patch cannot duplicate or drop another component's Makefile changes.
+$makefileDiff = @(
+    'diff --git a/libavcodec/Makefile b/libavcodec/Makefile',
+    '--- a/libavcodec/Makefile',
+    '+++ b/libavcodec/Makefile',
+    '@@ -513,2 +513,3 @@',
+    '                                           jpeg2000dwt.o mqcdec.o mqc.o jpeg2000htdec.o',
+    '+OBJS-$(CONFIG_JPEG2000_NVJPEG_DECODER) += nvjpeg2kdec.o',
+    ' OBJS-$(CONFIG_JPEGLS_DECODER)          += jpeglsdec.o jpegls.o'
+)
+$allcodecsDiff = @(
+    'diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c',
+    '--- a/libavcodec/allcodecs.c',
+    '+++ b/libavcodec/allcodecs.c',
+    '@@ -181,2 +181,3 @@',
+    ' extern const FFCodec ff_jpeg2000_encoder;',
+    '+extern const FFCodec ff_jpeg2000_nvjpeg_decoder;',
+    ' extern const FFCodec ff_jpeg2000_decoder;'
+)
+$patchContent = @($makefileDiff) + @('') + @($allcodecsDiff) + @('') + @($patchContent)
+
 # nvjpeg2k_pack.h is new relative to the n9.0.2 base. Emit it separately so the
 # patch stays stable whether the working copy tracks the file or not, and keep
 # this new-file section at the end of the generated patch.

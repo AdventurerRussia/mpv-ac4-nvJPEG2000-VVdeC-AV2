@@ -36,7 +36,7 @@
 
 - Fixed `agent/update_nvjpeg_patch.ps1` so generated `patches/ffmpeg-9.0.2-nvjpeg2k.patch` diffs and `src/nvjpeg2k*` are persisted to both the local tree and `mpv-ac4-repo/`.
 - Improved `agent/msys.ps1` to temporarily stage GCC/UCRT child-process runtime DLLs beside `cc1.exe`, `collect2.exe`, `as.exe`, and `ld.exe` on Windows.
-- Organized `mpv-ac4-repo/` by moving `release_notes_v1.5.0.md` and `release_notes_v1.6.0.md` into `docs/releases/`, removing the obsolete `patches/ffmpeg-7.1-ac4.patch` (and its stale reference in `README.md`), and synchronizing `src/libdav2d.c` and `src/ac4_parser.c` with `src/ffmpeg-upstream/`.
+- Organized `mpv-ac4-repo/` by moving `release_notes_v1.5.0.md` and `release_notes_v1.6.0.md` into `docs/releases/`, removing obsolete historical patch references, and synchronizing `src/libdav2d.c` and `src/ac4_parser.c` with `src/ffmpeg-upstream/`.
 
 ### Verification
 
