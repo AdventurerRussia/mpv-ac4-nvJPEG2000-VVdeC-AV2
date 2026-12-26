@@ -5,7 +5,7 @@
 #### CUDA–D3D11 XYZ12 presentation
 
 - Corrected the CUDA XYZ12 to RGBA64 mapper metadata before `vo_gpu_next` consumes the frame. CUDA output now reports `sample_depth=16`, `color_depth=16`, and `bit_shift=0`; software XYZ12 remains `16/12/4`.
-- Removed the unintended libplacebo `4096 / 4095 = 1.0002288818359375` multiplier from the CUDA presentation path.
+- Removed the unintended `4096 / 4095 = 1.0002288818359375` 12-bit-to-16-bit multiplier from the CUDA presentation path.
 - Kept the GPU conversion kernel's full 16-bit expansion and alpha encoding unchanged.
 
 #### AV2 patch organization
