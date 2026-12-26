@@ -13,7 +13,9 @@
 - Rebuilt VVdeC, FFmpeg and mpv from the pinned project sources.
 - Confirmed `libvvdec.dll` is identical in the build install and portable player directories.
 - Confirmed mpv selects `libvvdec` for the VVC codec-matrix fixture and decodes 12 frames successfully.
-- The release workflow runs the full default regression suite, sample verification, runtime import audit, source guard, provenance check and archive payload check before publication.
+- Full default regression suite: `63 PASSED, 0 FAILED, 0 SKIPPED`.
+- JPEG 2000 sample verification: `29 PASSED, 0 FAILED` (25 without errors and 4 with expected NLT warnings).
+- Runtime import audit, source guard, build provenance check and archive payload check: `PASS`.
 
 ### Component Versions
 
