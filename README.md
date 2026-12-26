@@ -213,7 +213,7 @@ Build the pinned VVdeC revision before enabling `--enable-libvvdec`:
 
 ```bash
 git clone https://github.com/fraunhoferhhi/vvdec.git
-git -C vvdec checkout --detach 00607ca1ecde3d8c7c1315450053edfaea13eec6
+git -C vvdec checkout --detach 87e001ab2f0620798143982fb32032834e5c8cd4
 cmake -B vvdec/build -S vvdec \
     -G Ninja \
     -DBUILD_SHARED_LIBS=ON \
