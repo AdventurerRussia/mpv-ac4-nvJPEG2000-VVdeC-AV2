@@ -1,12 +1,13 @@
 -- JPEG 2000 GPU thread autotuner and ProRes Vulkan selector for the MPV AC-4
 -- portable build.
 --
--- The tuner runs before mpv opens the current file.  It uses the bundled
--- FFmpeg tools to measure a short CUDA/null-output decode at a small set of
--- thread counts, then applies the fastest result to mpv's hwdec-threads
--- option.  Results are cached per JPEG 2000 stream profile (resolution, pixel
--- format, bit depth), GPU/driver and decoder toolchain so similar videos
--- reuse the tuned thread count immediately without storing file paths.
+-- The tuner starts when mpv opens the current file.  Its bundled FFmpeg
+-- measurements run in the background so closing mpv never waits for a probe.
+-- It measures a short CUDA/null-output decode at a small set of thread counts,
+-- then applies the fastest result to mpv's hwdec-threads option.  Results are
+-- cached per JPEG 2000 stream profile (resolution, pixel format, bit depth),
+-- GPU/driver and decoder toolchain so similar videos reuse the tuned thread
+-- count immediately without storing file paths.
 -- During a probe it shows an ASS report with progress, zero-copy evidence and
 -- sampled NVIDIA utilization/power telemetry.
 -- For local ProRes files it selects mpv's Vulkan Video decoder before the
