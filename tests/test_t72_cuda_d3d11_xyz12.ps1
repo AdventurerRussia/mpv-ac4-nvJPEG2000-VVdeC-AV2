@@ -21,6 +21,8 @@ $voSourceCandidates = @(
     (Join-Path $root 'src\mpv\video\out\vo_gpu_next.c')
 )
 $fixtureSource = Join-Path $root 'tests\test_t24_xyz12_colorimetry.c'
+$referenceDir = Join-Path $root 'tests\results\cuda_d3d11_xyz12\reference'
+$referenceRaw = Join-Path $referenceDir 'fixed_cuda.rgba64le'
 $defaultResultDir = if ($AllowUnfixed) {
     Join-Path $root 'tests\results\cuda_d3d11_xyz12\unfixed'
 } else {
@@ -35,6 +37,13 @@ if ($AllowUnfixed -and -not $MpvPath) {
 }
 if (-not $MpvPath) { $MpvPath = $buildExe }
 $MpvPath = (Resolve-Path -LiteralPath $MpvPath -ErrorAction Stop).Path
+$resolvedBuildExe = (Resolve-Path -LiteralPath $buildExe -ErrorAction Stop).Path
+$referenceHashBefore = if (Test-Path -LiteralPath $referenceRaw) {
+    (Get-FileHash -LiteralPath $referenceRaw -Algorithm SHA256).Hash
+} else {
+    $null
+}
+$referenceCreated = $false
 
 $cudaText = Get-Content -Raw -LiteralPath $cudaSource
 $voSource = @($voSourceCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
@@ -103,6 +112,7 @@ for ($i = 0; $i -lt $fixtureBytes.Length; $i += 2) {
     [void]$words.Add(([int]$fixtureBytes[$i]) -bor (([int]$fixtureBytes[($i + 1)]) -shl 8))
 }
 $samples12 = @($words | ForEach-Object { $_ -shr 4 })
+$expandedWords = @($samples12 | ForEach-Object { ($_ -shl 4) -bor ($_ -shr 8) })
 $sorted12 = @($samples12 | Sort-Object)
 function Get-Quantile([int[]]$Values, [double]$Q) {
     $index = [int][Math]::Floor(($Values.Count - 1) * $Q)
@@ -114,6 +124,8 @@ $fixtureStats = [ordered]@{
     samples = $samples12.Count
     min_word = ($words | Measure-Object -Minimum).Minimum
     max_word = ($words | Measure-Object -Maximum).Maximum
+    min_expanded_word = ($expandedWords | Measure-Object -Minimum).Minimum
+    max_expanded_word = ($expandedWords | Measure-Object -Maximum).Maximum
     min_12 = ($samples12 | Measure-Object -Minimum).Minimum
     max_12 = ($samples12 | Measure-Object -Maximum).Maximum
     bright_ge_4000 = @($samples12 | Where-Object { $_ -ge 4000 }).Count
@@ -256,6 +268,20 @@ try {
     }
     $cudaRaw = @($cudaNames | ForEach-Object { Convert-ToRgba64 $_ })
     $softwareRaw = @($softwareNames | ForEach-Object { Convert-ToRgba64 $_ })
+
+    if (-not (Test-Path -LiteralPath $referenceRaw)) {
+        if ($AllowUnfixed -or $MpvPath -ne $resolvedBuildExe) {
+            throw 'T72 requires the immutable fixed CUDA reference frame before running this executable'
+        }
+        New-Item -ItemType Directory -Path $referenceDir -Force | Out-Null
+        Copy-Item -LiteralPath $cudaRaw[0] -Destination $referenceRaw -Force
+        $referenceCreated = $true
+    }
+    $referenceHashAfter = (Get-FileHash -LiteralPath $referenceRaw -Algorithm SHA256).Hash
+    if ($referenceHashBefore -and $referenceHashAfter -ne $referenceHashBefore) {
+        throw 'T72 reference CUDA frame changed during the run'
+    }
+
     $cudaNoise = Get-PixelStats $cudaRaw[0] $cudaRaw[1]
     $softwareNoise = Get-PixelStats $softwareRaw[0] $softwareRaw[1]
     $crossPath = Get-PixelStats $cudaRaw[0] $softwareRaw[0]
@@ -263,36 +289,46 @@ try {
 
     $cudaLogText = Get-Content -Raw -LiteralPath (Join-Path $ResultDir "$($cudaNames[0]).log")
     # With XYZ12 words already expanded to UNORM16, the stale 12-bit metadata
-    # makes libplacebo apply 4096/4095 = 1.0002288818359375 to the texture.
-    $shaderMultiplierFound = $cudaLogText -match '1\.0002288818359375'
+    # makes libplacebo apply 65535/65520 = 1.0002288818359375 to the texture.
+    $shaderMultiplierMatches = [regex]::Matches(
+        $cudaLogText,
+        'const float _8004 = float\((?<value>[0-9]+(?:\.[0-9]+)?)\)')
+    $shaderMultiplierValues = @($shaderMultiplierMatches | ForEach-Object {
+        $_.Groups['value'].Value
+    })
+    if (-not $shaderMultiplierValues.Count) {
+        throw 'T72 could not find the XYZ12 CUDA shader multiplier in the log'
+    }
+    $shaderMultiplierFound = @($shaderMultiplierValues | Where-Object {
+        [double]$_ -eq 1.0002288818359375
+    }).Count -gt 0
+    $shaderMultiplierExactOne = @($shaderMultiplierValues | Where-Object {
+        [double]$_ -ne 1.0
+    }).Count -eq 0
     $shaderLines = @($cudaLogText -split '\r?\n' | Where-Object {
-        $_ -match '1\.0002288818359375|const float _8004|vec4 color = vec4\(_8004\)|65535\.0|round\(color\.rgba \*'
+        $_ -match 'const float _8004 = float\((?:1\.0|1\.0002288818359375)\)|vec4 color = vec4\(_8004\)|65535\.0|round\(color\.rgba \*'
     })
     $kernelLines = @($cudaText -split '\r?\n' | Where-Object { $_ -match 'XYZ12 keeps|shr\.u32 %r1[345]|st\.global\.u16' })
     if (-not $shaderLines.Count) { $shaderLines = @('No numeric shader multiplier line was emitted by this build.') }
 
     # Same-path noise defines the statistical floor. The fixed path also has a
     # measured D3D11/software conversion roundoff; retain two LSB above it.
-    $fixedBaseline = Join-Path $root 'tests\results\cuda_d3d11_xyz12\latest\latest.json'
     $pixelComparison = $crossPath
     $fixedReference = $null
-    if ($AllowUnfixed -and (Test-Path -LiteralPath $fixedBaseline)) {
-        $baseline = Get-Content -Raw -LiteralPath $fixedBaseline | ConvertFrom-Json
+    if ($AllowUnfixed) {
         # This is a same CUDA path comparison, so do not import the larger
         # CUDA-vs-software presentation roundoff from the green run. The
         # threshold is derived only from the measured same-path noise.
         $pixelTolerance = [long][Math]::Max(8, [Math]::Ceiling($noiseMax * 4 + 8))
-        $fixedCudaRaw = Join-Path $root 'tests\results\cuda_d3d11_xyz12\latest\d3d11_cuda_1.rgba64le'
-        if (-not (Test-Path -LiteralPath $fixedCudaRaw)) {
-            throw 'T72 RED requires the fixed CUDA reference screenshot from the green run'
-        }
-        $fixedReference = Get-PixelStats $fixedCudaRaw $cudaRaw[0]
+        $fixedReference = Get-PixelStats $referenceRaw $cudaRaw[0]
         $pixelComparison = $fixedReference
     } else {
         $pixelTolerance = [long][Math]::Max($crossPath.max_abs_delta + 2, [Math]::Ceiling($noiseMax * 4 + 8))
     }
     $withinTolerance = $pixelComparison.max_abs_delta -le $pixelTolerance
-    if (-not $AllowUnfixed -and $shaderMultiplierFound) { throw 'T72 RED: fixed CUDA log still contains the XYZ12 12-bit-to-16-bit multiplier' }
+    if (-not $AllowUnfixed -and -not $shaderMultiplierExactOne) {
+        throw "T72 RED: fixed CUDA shader multiplier must be exactly 1.0; observed $($shaderMultiplierValues -join ', ')"
+    }
 
     $report = [ordered]@{
         test = 'T72 CUDA-D3D11 XYZ12 16-bit screenshot parity'; mode = $mode; executable = $MpvPath
@@ -304,12 +340,13 @@ try {
             source_evidence = $reprSourceEvidence
         }
         fixture = $fixtureStats
-        shader = [ordered]@{ multiplier_bug = 1.0002288818359375; multiplier_formula = '4096 / 4095'; observed_unfixed_multiplier = $shaderMultiplierFound; log_lines = $shaderLines; kernel_lines = $kernelLines }
+        reference = [ordered]@{ path = $referenceRaw; sha256 = $referenceHashAfter; created_this_run = $referenceCreated; preserved = -not $referenceCreated }
+        shader = [ordered]@{ multiplier_bug = 1.0002288818359375; multiplier_formula = '65535 / 65520'; expected_fixed_multiplier = 1.0; observed_multipliers = $shaderMultiplierValues; observed_unfixed_multiplier = $shaderMultiplierFound; exact_one = $shaderMultiplierExactOne; log_lines = $shaderLines; kernel_lines = $kernelLines }
         noise = [ordered]@{ software_vs_software = $softwareNoise; cuda_vs_cuda = $cudaNoise; max_same_path_lsb = $noiseMax; threshold_formula = if ($AllowUnfixed) { 'max(8, 4 * max_same_path_noise + 8) for fixed-CUDA vs unfixed-CUDA' } else { 'max(fixed cross-path calibration + 2, 4 * max_same_path_noise + 8)' } }
         cuda_vs_software = $crossPath; cuda_vs_fixed_reference = $fixedReference; pixel_comparison = $pixelComparison; pixel_tolerance_lsb = $pixelTolerance; within_tolerance = $withinTolerance
         pixel_verdict = if ($withinTolerance) { 'PASS' } else { 'FAIL' }
-        shader_verdict = if (($AllowUnfixed -and $shaderMultiplierFound) -or (-not $AllowUnfixed -and -not $shaderMultiplierFound)) { 'PASS' } else { 'FAIL' }
-        limitations = @('Pixel buffers are decoded from high-bit-depth RGBA64 PNG screenshots.', 'The DCP fixture is 16x16 and contains bright 12-bit samples up to 4095.', 'If same-path noise approaches 15/65535, repr.bits remains the exact regression guard.')
+        shader_verdict = if (($AllowUnfixed -and $shaderMultiplierFound) -or (-not $AllowUnfixed -and $shaderMultiplierExactOne)) { 'PASS' } else { 'FAIL' }
+        limitations = @('Pixel buffers are decoded from high-bit-depth RGBA64 PNG screenshots.', 'The DCP fixture is 16x16 and contains bright 12-bit samples up to 4095, stored in source words up to 65520; CUDA expansion produces full 16-bit words up to 65535.', 'If same-path noise approaches 15/65535, repr.bits remains the exact regression guard.')
     }
     $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $ResultDir 'latest.json') -Encoding UTF8
     $evidence = @(
@@ -317,7 +354,9 @@ try {
         "- CUDA vo_gpu_next repr.bits: sample_depth=$($expectedCudaBits.sample_depth), color_depth=$($expectedCudaBits.color_depth), bit_shift=$($expectedCudaBits.bit_shift)",
         "- Software vo_gpu_next repr.bits: sample_depth=$($softwareBits.sample_depth), color_depth=$($softwareBits.color_depth), bit_shift=$($softwareBits.bit_shift)",
         '- Before fix CUDA: 16/12/4; software: 16/12/4.', '- After fix CUDA: 16/16/0; software: 16/12/4.', '',
-        "- Fixture max12=$($fixtureStats.max_12), bright>=4000=$($fixtureStats.bright_ge_4000), bright>=4090=$($fixtureStats.bright_ge_4090).", '',
+        "- Fixture max12=$($fixtureStats.max_12), source_word_max=$($fixtureStats.max_word), expanded_word_max=$($fixtureStats.max_expanded_word), bright>=4000=$($fixtureStats.bright_ge_4000), bright>=4090=$($fixtureStats.bright_ge_4090).", '',
+        "- Shader multiplier formula: 65535 / 65520; observed=$($shaderMultiplierValues -join ', '); exact_one=$shaderMultiplierExactOne.",
+        "- Immutable fixed CUDA reference: $referenceRaw; sha256=$referenceHashAfter; created_this_run=$referenceCreated; preserved=$(-not $referenceCreated).", '',
         '## Shader lines', '', '```text'
     ) + @($shaderLines) + @('```', '', '## PTX conversion lines', '```text') + @($kernelLines) + @('```', '',
         "- Software/software noise max=$($softwareNoise.max_abs_delta), mean=$($softwareNoise.mean_abs_delta).",

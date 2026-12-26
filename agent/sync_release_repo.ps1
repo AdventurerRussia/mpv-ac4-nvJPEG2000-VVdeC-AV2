@@ -202,7 +202,8 @@ $filesToSync = @(
     'patches/ffmpeg-9.0.2-libdav2d.patch',
     'scripts/jpeg2000_autotune.lua',
     'tests/test_process.ps1',
-    'tests/test_t58_performance_ab.ps1'
+    'tests/test_t58_performance_ab.ps1',
+    'tests/results/cuda_d3d11_xyz12/reference/fixed_cuda.rgba64le'
 )
 
 # The published runner depends on the source test suite and helper scripts.
