@@ -46,6 +46,7 @@ local active_hook_deferred = false
 local session = 0
 local applied_override
 local probe_pause_override
+local probe_start_timer
 local gpu_signature
 local gpu_available
 local gpu_probe_time
@@ -1216,23 +1217,62 @@ local function restore_override()
     end
 end
 
+local function pause_state()
+    if mp.get_property_bool then
+        local ok, value = pcall(mp.get_property_bool, "pause", false)
+        if ok then
+            return value == true
+        end
+    end
+
+    local ok, value = pcall(mp.get_property_native, "pause")
+    return ok and value == true
+end
+
+local function set_pause_state(value)
+    local ok, error_string
+    if mp.set_property_bool then
+        ok, error_string = mp.set_property_bool("pause", value == true)
+    else
+        ok, error_string = mp.set_property_native("pause", value == true)
+    end
+    if ok then
+        return true
+    end
+
+    -- Keep a command fallback for older mpv Lua bindings that expose the
+    -- property setter without its boolean convenience wrapper.
+    if mp.commandv then
+        local command_ok, command_error = pcall(mp.commandv, "set", "pause", value and "yes" or "no")
+        if command_ok then
+            return true
+        end
+        error_string = command_error or error_string
+    end
+    return false, error_string
+end
+
 local function pause_for_probe()
     if probe_pause_override then
         return
     end
 
-    local current = mp.get_property_native("pause") == true
+    local current = pause_state()
     if current then
         return
     end
 
-    local ok, error_string = mp.set_property_native("pause", true)
+    local ok, error_string = set_pause_state(true)
     if not ok then
         msg.warn("jpeg2000-autotune: could not pause playback during thread probe: "
             .. tostring(error_string))
         return
     end
     probe_pause_override = {previous = current, value = true}
+
+    if not pause_state() then
+        msg.warn("jpeg2000-autotune: pause request was not confirmed before thread probe")
+    end
 end
 
 local function restore_probe_pause()
@@ -1243,12 +1283,12 @@ local function restore_probe_pause()
     probe_pause_override = nil
 
     -- Preserve an explicit pause change made while the probe was running.
-    local current = mp.get_property_native("pause") == true
+    local current = pause_state()
     if current ~= override.value then
         msg.verbose("jpeg2000-autotune: keeping user pause change after thread probe")
         return
     end
-    local ok, error_string = mp.set_property_native("pause", override.previous)
+    local ok, error_string = set_pause_state(override.previous)
     if not ok then
         msg.warn("jpeg2000-autotune: could not restore playback pause state: "
             .. tostring(error_string))
@@ -2109,7 +2149,23 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
         end)
     end
 
-    next_measurement()
+    -- Let mpv process the pause property before the first external decoder
+    -- process starts. Without this yield, a fast first probe can overlap the
+    -- last frame presented by the player even though the property was set.
+    probe_start_timer = mp.add_timeout(0.05, function()
+        probe_start_timer = nil
+        if my_session ~= session or active_hook ~= hook then
+            return
+        end
+        if probe_pause_override and not pause_state() then
+            local ok, error_string = set_pause_state(true)
+            if not ok then
+                msg.warn("jpeg2000-autotune: could not confirm playback pause before thread probe: "
+                    .. tostring(error_string))
+            end
+        end
+        next_measurement()
+    end)
 end
 
 local function start_autotune(hook, my_session, path)

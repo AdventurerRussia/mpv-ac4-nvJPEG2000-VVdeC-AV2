@@ -16,6 +16,10 @@
 - JPEG 2000 thread probing now runs in the background. Closing mpv cancels the
   active ffprobe/ffmpeg job immediately and leaves the cache JSON unchanged for
   an incomplete profile.
+- The player now confirms the `pause` property through mpv's boolean API and
+  yields one event-loop tick before launching the first thread measurement, so
+  playback cannot race the external probe. The user's pause state is restored
+  after the measurements.
 
 ### Verification
 

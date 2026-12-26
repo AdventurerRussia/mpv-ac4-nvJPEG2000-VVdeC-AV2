@@ -2,15 +2,30 @@
 local source_path = assert(arg[1])
 local cache_path = "test-cache.json"
 local current_threads = 7
+local current_pause = false
+local pause_set_calls = 0
 local mp = {
     get_property = function(_, default) return default end,
+    get_property_bool = function(name, default)
+        if name == "pause" then return current_pause end
+        return default
+    end,
     get_property_number = function() return current_threads end,
     set_property_number = function(_, value) current_threads = value; return true end,
+    set_property_bool = function(name, value)
+        if name == "pause" then
+            current_pause = value == true
+            pause_set_calls = pause_set_calls + 1
+            return true
+        end
+        return false, "unknown property"
+    end,
     register_event = function() end,
     add_hook = function() end,
     add_key_binding = function() end,
     osd_message = function() end,
     get_time = function() return 0 end,
+    add_timeout = function() return {kill = function() end} end,
 }
 local utils = {
     format_json = function() return "valid" end,
@@ -32,6 +47,8 @@ local exported = [[
 return {
     save_cache = save_cache, read_cache_file = read_cache_file,
     apply_threads = apply_threads, restore_override = restore_override,
+    pause_for_probe = pause_for_probe, restore_probe_pause = restore_probe_pause,
+    pause_state = pause_state,
     update_zero_copy_report = update_zero_copy_report,
     report_state = function() return report_state end,
     capture_power_profile_log = capture_power_profile_log,
@@ -107,6 +124,20 @@ assert(api.apply_threads(4, "test")); current_threads = 6
 api.restore_override(); assert(current_threads == 6, "user setting overwritten")
 assert(api.apply_threads(4, "test")); api.restore_override()
 assert(current_threads == 6, "original setting not restored")
+
+assert(not api.pause_state(), "test playback should start unpaused")
+api.pause_for_probe()
+assert(api.pause_state(), "thread probe did not pause playback")
+local pause_calls_after_first_request = pause_set_calls
+api.pause_for_probe()
+assert(pause_set_calls == pause_calls_after_first_request, "probe pause was applied twice")
+api.restore_probe_pause()
+assert(not api.pause_state(), "probe pause was not restored")
+
+api.pause_for_probe()
+current_pause = false -- simulate the user pressing play during the probe
+api.restore_probe_pause()
+assert(not api.pause_state(), "user pause change was overwritten")
 
 local state = api.report_state()
 state.visible = false
