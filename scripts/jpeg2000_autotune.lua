@@ -51,6 +51,7 @@ local tool_cache_time = {}
 local stream_cache = {}
 local prores_saved_options
 local report_overlay
+local report_hide_timer
 local power_profile_log_capture_available = false
 local power_profile_timeout
 local power_profile = {
@@ -639,6 +640,27 @@ local function report_results_text()
     return table.concat(values, " | ")
 end
 
+local function report_intro_lines()
+    if report_state.mode == "preparing" or report_state.mode == "running" then
+        return {
+            "For best JPEG 2000 performance, the decoder is measuring",
+            "thread counts to find the best result. Please wait a moment.",
+        }
+    elseif report_state.mode == "complete" or report_state.mode == "partial" then
+        return {
+            "The JPEG 2000 decoder thread measurement is complete.",
+            "The selected setting is applied to this video.",
+        }
+    elseif report_state.mode == "cached" then
+        return {
+            "A cached JPEG 2000 decoder thread setting is already applied.",
+        }
+    end
+    return {
+        "JPEG 2000 decoder thread measurement status.",
+    }
+end
+
 local function report_plain_lines()
     local percent = report_progress_percent()
     local progress_mark = report_state.candidate and "~" or ""
@@ -653,20 +675,26 @@ local function report_plain_lines()
     end
     local reason = report_state.reason and (" / " .. tostring(report_state.reason)) or ""
     local gpu = report_state.gpu ~= "" and report_state.gpu or "detecting"
-    return {
+    local lines = {
         "JPEG 2000  /  GPU AUTOTUNER",
-        "FILE      " .. report_file_name(report_state.path),
-        "STREAM    " .. report_stream_text(report_state.stream),
-        "STATUS    " .. report_status_text() .. report_short_text(reason, 88),
-        "PROGRESS  " .. report_progress_bar(percent, 24) .. " " .. progress_mark .. tostring(percent) .. "%",
-        "TEST      " .. current_test .. " / " .. tostring(report_state.frames) .. " frames",
-        "GPU       " .. report_short_text(gpu, 76),
-        "TELEMETRY " .. report_gpu_text(),
-        "PROBE     " .. report_probe_transfer_text(),
-        "ZERO-COPY " .. report_renderer_text(),
-        "RESULTS   " .. report_results_text(),
-        "SELECTED  " .. selected,
     }
+    for _, line in ipairs(report_intro_lines()) do
+        lines[#lines + 1] = line
+    end
+    lines[#lines + 1] = "FILE      " .. report_file_name(report_state.path)
+    lines[#lines + 1] = "STREAM    " .. report_stream_text(report_state.stream)
+    lines[#lines + 1] = "STATUS    " .. report_status_text() .. report_short_text(reason, 88)
+    lines[#lines + 1] = "PROGRESS  " .. report_progress_bar(percent, 24) .. " " .. progress_mark .. tostring(percent) .. "%"
+    lines[#lines + 1] = "TEST      " .. current_test .. " / " .. tostring(report_state.frames) .. " frames"
+    lines[#lines + 1] = "GPU       " .. report_short_text(gpu, 76)
+    lines[#lines + 1] = "TELEMETRY " .. report_gpu_text()
+    lines[#lines + 1] = "PROBE     " .. report_probe_transfer_text()
+    lines[#lines + 1] = "ZERO-COPY " .. report_renderer_text()
+    lines[#lines + 1] = "RESULTS   " .. report_results_text()
+    lines[#lines + 1] = "SELECTED  " .. selected
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Press F1 to show or hide this panel"
+    return lines
 end
 
 -- On-screen panel style. ASS colours are written as BGR.
@@ -787,6 +815,12 @@ local function render_report()
     text(right, y + 2, report_status_text(), status_color, 14, true, 9)
     y = y + 24
 
+    for _, line in ipairs(report_intro_lines()) do
+        text(left, y, line, STYLE.label, 13)
+        y = y + 18
+    end
+    y = y + 3
+
     local percent = report_progress_percent()
     local bar_width = right - left
     box(left, y, bar_width, 3, STYLE.line)
@@ -867,6 +901,10 @@ local function render_report()
     end
     row("Selected", selected, STYLE.accent, true)
 
+    separator()
+    text(left, y, "Press F1 to show or hide this panel", STYLE.accent, 13, true)
+    y = y + 20
+
     -- The background is inserted first so it is drawn under the text.
     local height = y + 8 - STYLE.margin
     local content = events
@@ -904,7 +942,7 @@ update_report = function()
         overlay.data, overlay.res_x, overlay.res_y = render_report()
         overlay:update()
     else
-        mp.osd_message(table.concat(report_plain_lines(), "\n"), 1)
+        mp.osd_message(table.concat(report_plain_lines(), "\n"), 5)
     end
 end
 
@@ -943,10 +981,14 @@ end
 reset_power_profile_status()
 
 hide_report = function()
+    stop_timer(report_hide_timer)
+    report_hide_timer = nil
     report_state.visible = false
     if report_overlay then
         report_overlay.data = ""
         report_overlay:update()
+    else
+        mp.osd_message("", 0)
     end
 end
 
@@ -970,6 +1012,16 @@ local function finish_report()
         }
     end
     update_report()
+    if report_state.selected_source == "probe"
+        or report_state.selected_source == "partial-probe" then
+        stop_timer(report_hide_timer)
+        report_hide_timer = mp.add_timeout(5, function()
+            report_hide_timer = nil
+            if report_state.visible then
+                hide_report()
+            end
+        end)
+    end
     if not report_state.summary_logged then
         report_state.summary_logged = true
         msg.info("jpeg2000-autotune: report status=" .. report_status_text()
