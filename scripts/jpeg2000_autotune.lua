@@ -45,6 +45,7 @@ local active_hook
 local active_hook_deferred = false
 local session = 0
 local applied_override
+local probe_pause_override
 local gpu_signature
 local gpu_available
 local gpu_probe_time
@@ -1215,6 +1216,45 @@ local function restore_override()
     end
 end
 
+local function pause_for_probe()
+    if probe_pause_override then
+        return
+    end
+
+    local current = mp.get_property_native("pause") == true
+    if current then
+        return
+    end
+
+    local ok, error_string = mp.set_property_native("pause", true)
+    if not ok then
+        msg.warn("jpeg2000-autotune: could not pause playback during thread probe: "
+            .. tostring(error_string))
+        return
+    end
+    probe_pause_override = {previous = current, value = true}
+end
+
+local function restore_probe_pause()
+    local override = probe_pause_override
+    if not override then
+        return
+    end
+    probe_pause_override = nil
+
+    -- Preserve an explicit pause change made while the probe was running.
+    local current = mp.get_property_native("pause") == true
+    if current ~= override.value then
+        msg.verbose("jpeg2000-autotune: keeping user pause change after thread probe")
+        return
+    end
+    local ok, error_string = mp.set_property_native("pause", override.previous)
+    if not ok then
+        msg.warn("jpeg2000-autotune: could not restore playback pause state: "
+            .. tostring(error_string))
+    end
+end
+
 local function apply_threads(value, source)
     value = math.floor(tonumber(value) or tonumber(o.fallback_threads) or 4)
     value = math.max(1, math.min(16, value))
@@ -1852,6 +1892,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
     local completed_runs = 0
 
     report_state.mode = "running"
+    pause_for_probe()
     report_state.visible = true
     report_state.progress_done = 0
     report_state.progress_total = #candidates * repeats
@@ -1921,6 +1962,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
             cache_store_failure(latest, key, stream, last_failure)
             save_cache(cache_file, latest)
             apply_fallback(hook, my_session, last_failure)
+            restore_probe_pause()
             return
         end
 
@@ -1960,6 +2002,7 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
         report_state.selected_source = complete and "probe" or "partial-probe"
         apply_threads(best.threads, complete and "probe" or "partial-probe")
         finish_report()
+        restore_probe_pause()
         finish_hook(hook, my_session)
     end
 
@@ -2249,6 +2292,7 @@ mp.register_event("start-file", function()
     clear_report_state()
     reset_power_profile_status()
     restore_override()
+    restore_probe_pause()
     restore_prores_vulkan_options()
 end)
 
@@ -2259,6 +2303,7 @@ mp.register_event("end-file", function()
     reset_gpu_monitor()
     hide_report()
     restore_override()
+    restore_probe_pause()
     restore_prores_vulkan_options()
 end)
 
@@ -2269,6 +2314,7 @@ mp.register_event("shutdown", function()
     reset_gpu_monitor()
     hide_report()
     restore_override()
+    restore_probe_pause()
     restore_prores_vulkan_options()
 end)
 
