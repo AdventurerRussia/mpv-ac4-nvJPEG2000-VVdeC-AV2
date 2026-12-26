@@ -407,6 +407,21 @@ local function cancel_active_job()
     end
 end
 
+local function cancel_deferred_load()
+    local hook = active_hook
+    active_hook = nil
+    if not hook then
+        return
+    end
+
+    local ok, error_message = pcall(function()
+        hook:cont()
+    end)
+    if not ok then
+        msg.debug("jpeg2000-autotune: deferred load hook was already closed: " .. tostring(error_message))
+    end
+end
+
 local function stop_timer(timer)
     if timer then
         timer:kill()
@@ -2220,11 +2235,11 @@ end)
 mp.register_event("start-file", function()
     session = session + 1
     cancel_active_job()
+    cancel_deferred_load()
     reset_gpu_monitor()
     hide_report()
     clear_report_state()
     reset_power_profile_status()
-    active_hook = nil
     restore_override()
     restore_prores_vulkan_options()
 end)
@@ -2232,7 +2247,19 @@ end)
 mp.register_event("end-file", function()
     session = session + 1
     cancel_active_job()
+    cancel_deferred_load()
     reset_gpu_monitor()
+    hide_report()
+    restore_override()
+    restore_prores_vulkan_options()
+end)
+
+mp.register_event("shutdown", function()
+    session = session + 1
+    cancel_active_job()
+    cancel_deferred_load()
+    reset_gpu_monitor()
+    hide_report()
     restore_override()
     restore_prores_vulkan_options()
 end)
