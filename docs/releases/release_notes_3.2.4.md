@@ -50,5 +50,8 @@
 
 ### Build Artifact
 
-The final portable archive name and hashes are recorded here after the release
-package is built and validated.
+The final portable archive is `MPV-AC4-nvJPEG2000-Windows-3.2.4-x64.zip`.
+
+- Archive SHA-256: `4CB6A45752A9D867F0755DF3FC707394698E19D430C899965B78791C0DFDFA94`
+- Archive size: `80,671,816` bytes
+- Portable `mpv.exe` SHA-256: `EE9794935A13E6D38F3AA8C917A3DB7F28629357D9BCC71127BA94E07BEE31DB`
