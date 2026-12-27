@@ -17,6 +17,19 @@ if ($Push -and -not $Commit) {
 if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Invalid release version '$Version'; expected MAJOR.MINOR.PATCH."
 }
+if ($Commit) {
+    $messageForValidation = if ($CommitMessage) {
+        $CommitMessage
+    } elseif ($Version) {
+        "release(v$Version): synchronize release artifacts and notes"
+    } else {
+        'chore(sync): synchronize release mirror and decoder snapshots'
+    }
+    if ($messageForValidation -notmatch '^[a-z]+(?:\([^)]{1,40}\))?:\s+\S' -or
+        $messageForValidation -match '^(?:Release|Sync project tooling|update|fix)(?:\s|$)') {
+        throw "Commit message '$messageForValidation' does not follow CONTRIBUTING.md. Use '<type>(<scope>): <specific summary>'."
+    }
+}
 
 if (Test-Path -LiteralPath $envScript) {
     . $envScript
