@@ -687,6 +687,12 @@ static NVJPEG2KPinnedFramePool *nvjpeg2k_pinned_frame_pool_get(NVJPEG2KContext *
             return NULL;
         }
         pool->nvcuda_dll = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!pool->nvcuda_dll) {
+            ff_mutex_destroy(&pool->mutex);
+            av_free(pool);
+            ff_mutex_unlock(&state->mutex);
+            return NULL;
+        }
         pool->mem_free_host = ctx->fn.MemFreeHost;
         pool->cuda_dev = ctx->cuda_dev;
         if (ctx->owns_cuda_ctx && ctx->fn.PrimaryCtxRetain && ctx->fn.PrimaryCtxRelease) {
@@ -695,16 +701,34 @@ static NVJPEG2KPinnedFramePool *nvjpeg2k_pinned_frame_pool_get(NVJPEG2KContext *
                 pool->owns_primary_ctx = 1;
                 pool->primary_ctx_release = ctx->fn.PrimaryCtxRelease;
             }
-        } else if (!ctx->owns_cuda_ctx && ctx->ext_hw_device_ref) {
-            pool->hw_device_ref = av_buffer_ref(ctx->ext_hw_device_ref);
-            if (!pool->hw_device_ref) {
-                if (pool->nvcuda_dll)
-                    FreeLibrary(pool->nvcuda_dll);
+            if (!pool->owns_primary_ctx) {
+                FreeLibrary(pool->nvcuda_dll);
                 ff_mutex_destroy(&pool->mutex);
                 av_free(pool);
                 ff_mutex_unlock(&state->mutex);
                 return NULL;
             }
+        } else if (!ctx->owns_cuda_ctx && ctx->ext_hw_device_ref) {
+            pool->hw_device_ref = av_buffer_ref(ctx->ext_hw_device_ref);
+            if (!pool->hw_device_ref) {
+                FreeLibrary(pool->nvcuda_dll);
+                ff_mutex_destroy(&pool->mutex);
+                av_free(pool);
+                ff_mutex_unlock(&state->mutex);
+                return NULL;
+            }
+        } else if (!ctx->owns_cuda_ctx && !ctx->ext_hw_device_ref) {
+            FreeLibrary(pool->nvcuda_dll);
+            ff_mutex_destroy(&pool->mutex);
+            av_free(pool);
+            ff_mutex_unlock(&state->mutex);
+            return NULL;
+        } else {
+            FreeLibrary(pool->nvcuda_dll);
+            ff_mutex_destroy(&pool->mutex);
+            av_free(pool);
+            ff_mutex_unlock(&state->mutex);
+            return NULL;
         }
         state->pinned_frame_pool_ref = av_buffer_create((uint8_t *)pool, sizeof(*pool),
                                                         nvjpeg2k_pinned_frame_pool_free,
@@ -1876,9 +1900,16 @@ static const uint8_t *find_jp2_box_next(const uint8_t *data, size_t size,
                                           size_t *cursor, const char type[4],
                                           size_t *payload_size)
 {
-    size_t off = *cursor;
+    size_t off;
 
+    if (!data || !cursor || !type || !payload_size)
+        return NULL;
     *payload_size = 0;
+    if (*cursor > size) {
+        *cursor = size;
+        return NULL;
+    }
+    off = *cursor;
     while (size - off >= 8) {
         size_t rem = size - off;
         uint32_t lbox = rb32(data + off);
@@ -1998,20 +2029,24 @@ static void parse_jp2_boxes(const uint8_t *data, int size, int *bad_jp2, AVRatio
         *bad_jp2 = 1;
 
     cdef = find_jp2_box(header, header_size, "cdef", &cdef_size);
-    if (cdef && cdef_size >= 2) {
-        uint16_t n = rb16(cdef);
-        if (2 + (size_t)n * 6 > cdef_size) {
+    if (cdef) {
+        if (cdef_size < 2) {
             *bad_jp2 = 1;
         } else {
-            for (uint16_t k = 0; k < n; k++) {
-                uint16_t cn   = rb16(cdef + 2 + k * 6);
-                uint16_t typ  = rb16(cdef + 4 + k * 6);
-                uint16_t asoc = rb16(cdef + 6 + k * 6);
-                if (cn >= 4 || (typ != 0 && typ != 1) ||
-                    (typ == 0 && asoc != cn + 1) ||
-                    (typ == 1 && asoc != 0)) {
-                    *bad_jp2 = 1;
-                    break;
+            uint16_t n = rb16(cdef);
+            if (2 + (size_t)n * 6 > cdef_size) {
+                *bad_jp2 = 1;
+            } else {
+                for (uint16_t k = 0; k < n; k++) {
+                    uint16_t cn   = rb16(cdef + 2 + k * 6);
+                    uint16_t typ  = rb16(cdef + 4 + k * 6);
+                    uint16_t asoc = rb16(cdef + 6 + k * 6);
+                    if (cn >= 4 || (typ != 0 && typ != 1) ||
+                        (typ == 0 && asoc != cn + 1) ||
+                        (typ == 1 && asoc != 0)) {
+                        *bad_jp2 = 1;
+                        break;
+                    }
                 }
             }
         }
@@ -2813,18 +2848,30 @@ static int pack_plane(const AVPixFmtDescriptor *desc, AVFrame *frame,
     dst = frame->data[plane];
     dstride = frame->linesize[plane];
     if (normalize && depth > prec) {
-        uint32_t src_max = (1u << prec) - 1;
-        uint32_t dst_max = (1u << depth) - 1;
+        uint32_t src_max;
+        uint32_t dst_max;
+
+        if (!src || !W || !H || (bpp != 1 && bpp != 2) ||
+            (dst_b != 1 && dst_b != 2) || prec < 1 || prec > 16 ||
+            depth < 1 || depth > 16 || dstride < 0 ||
+            W > SIZE_MAX / (size_t)bpp || W > SIZE_MAX / (size_t)dst_b ||
+            (size_t)dstride < (size_t)W * (size_t)dst_b ||
+            src_pitch < (size_t)W * (size_t)bpp ||
+            (H > 1 && (src_pitch > SIZE_MAX / (H - 1) ||
+                       (size_t)dstride > SIZE_MAX / (H - 1))))
+            return AVERROR_PATCHWELCOME;
+        src_max = (1u << prec) - 1;
+        dst_max = (1u << depth) - 1;
         for (uint32_t y = 0; y < H; y++) {
-            const uint8_t *s = (const uint8_t *)src + y * src_pitch;
-            uint8_t *d = dst + (size_t)y * dstride;
+            const uint8_t *s = (const uint8_t *)src + (size_t)y * src_pitch;
+            uint8_t *d = dst + (size_t)y * (size_t)dstride;
             for (uint32_t x = 0; x < W; x++) {
-                uint32_t v = bpp == 1 ? s[x] : ((const uint16_t *)s)[x];
+                uint32_t v = bpp == 1 ? s[x] : AV_RL16(s + (size_t)x * 2u);
                 v = ((v & src_max) * dst_max + src_max / 2) / src_max;
                 if (dst_b == 1)
-                    d[x] = v;
+                    d[x] = (uint8_t)v;
                 else
-                    ((uint16_t *)d)[x] = v;
+                    AV_WL16(d + (size_t)x * 2u, (uint16_t)v);
             }
         }
         ret = 0;
@@ -3446,6 +3493,10 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             goto done;
         }
     }
+    for (uint32_t c = 0; c < MAX_COMPONENTS; c++) {
+        sig.precision[c] = c < ncomp ? (uint8_t)comp_info[c].precision : 0;
+        sig.sgn[c] = c < ncomp ? comp_info[c].sgn : 0;
+    }
     ret = check_components(avctx, &img_info, comp_info, ncomp);
     if (ret == AVERROR_PATCHWELCOME) {
         fallback = 1;
@@ -3516,10 +3567,6 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     }
 
     prec = comp_info[0].precision;
-    for (uint32_t c = 0; c < MAX_COMPONENTS; c++) {
-        sig.precision[c] = c < ncomp ? (uint8_t)comp_info[c].precision : 0;
-        sig.sgn[c] = c < ncomp ? comp_info[c].sgn : 0;
-    }
 
     col = classify_color(avctx, jp2_cs, ncomp, prec, rsiz, mct,
                          ctx->jp2_yuv_hint);
@@ -3986,6 +4033,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
 
     if (!use_hw) {
         if (sysmem_zc_planar) {
+            uint64_t batch_calls = 0;
+            uint64_t batch_bytes = 0;
             cr = CUDA_SUCCESS;
             for (uint32_t c = 0; c < ncomp; c++) {
                 size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
@@ -3994,8 +4043,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                              total, ctx->cuda_stream);
                 if (cr != CUDA_SUCCESS)
                     break;
-                ctx->dtoh_calls++;
-                ctx->dtoh_bytes += total;
+                batch_calls++;
+                batch_bytes += total;
             }
             if (cr == CUDA_SUCCESS) {
                 if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
@@ -4029,6 +4078,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
                 decode_interval_open = 0;
             }
+            ctx->dtoh_calls += batch_calls;
+            ctx->dtoh_bytes += batch_bytes;
             ctx->sysmem_zc_planar_frames++;
             for (uint32_t c = 0; c < ncomp; c++) {
                 int plane = plane_map[c];
@@ -4088,6 +4139,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             set_dcp_color_metadata(frame);
             ret = 0;
         } else {
+            uint64_t batch_calls = 0;
+            uint64_t batch_bytes = 0;
             cr = CUDA_SUCCESS;
             for (uint32_t c = 0; c < ncomp; c++) {
                 size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
@@ -4095,8 +4148,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                                              total, ctx->cuda_stream);
                 if (cr != CUDA_SUCCESS)
                     break;
-                ctx->dtoh_calls++;
-                ctx->dtoh_bytes += total;
+                batch_calls++;
+                batch_bytes += total;
             }
             if (cr == CUDA_SUCCESS) {
                 if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
@@ -4121,6 +4174,8 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
                 decode_interval_open = 0;
             }
+            ctx->dtoh_calls += batch_calls;
+            ctx->dtoh_bytes += batch_bytes;
             ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
                              comp_info, bpp, col, jp2_cs);
         }
