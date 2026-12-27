@@ -12,7 +12,7 @@ $archiveName = "dav1d-$version.tar.gz"
 $archivePath = Join-Path $projectRoot "downloads\$archiveName"
 $sourcePath = Join-Path $projectRoot "src\dav1d-$version"
 $buildPath = Join-Path $projectRoot 'tmp\dav1d-build'
-$url = "https://code.videolan.org/videolan/dav1d/-/archive/$version/$archiveName"
+$url = "https://github.com/videolan/dav1d/archive/refs/tags/$version.tar.gz"
 $expectedSha256 = 'E3793E721F13318E5793F6C6D38DD4584A53870B24A39AF76F1AD2CB2C6D294A'
 
 New-Item -ItemType Directory -Path (Split-Path -Parent $archivePath) -Force | Out-Null

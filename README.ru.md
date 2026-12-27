@@ -6,7 +6,7 @@
 [![Dolby AC-4](https://img.shields.io/badge/audio-Dolby%20AC--4-success?style=flat-square)](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf)
 [![NVIDIA nvJPEG2000](https://img.shields.io/badge/video-NVIDIA%20nvJPEG2000-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://developer.nvidia.com/nvjpeg2000)
 [![H.266 / VVC](https://img.shields.io/badge/video-H.266%20%2F%20VVC-2962FF?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
-[![AV1 / dav1d](https://img.shields.io/badge/video-AV1%20%2F%20dav1d-5B6CFF?style=flat-square)](https://code.videolan.org/videolan/dav1d)
+[![AV1 / dav1d](https://img.shields.io/badge/video-AV1%20%2F%20dav1d-5B6CFF?style=flat-square)](https://github.com/videolan/dav1d)
 [![AV2 / dav2d](https://img.shields.io/badge/video-AV2%20%2F%20dav2d-FF6D00?style=flat-square)](https://code.videolan.org/videolan/dav2d)
 [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-informational?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases)
 
@@ -85,7 +85,7 @@ Portable-пакет автоматически загружает `scripts/jpeg2
 
 ### VideoLAN dav1d 1.6.0 для AV1
 
-[dav1d](https://code.videolan.org/videolan/dav1d) 1.6.0 собирается как статическая библиотека и включается в FFmpeg параметром `--enable-libdav1d`. В portable-сборке появляется декодер AV1 `libdav1d`, при этом отдельная DLL dav1d не нужна. Встроенный декодер FFmpeg `av1` остаётся доступным для сравнения и явного выбора через `--vd=av1`.
+[dav1d](https://github.com/videolan/dav1d) 1.6.0 собирается как статическая библиотека и включается в FFmpeg параметром `--enable-libdav1d`. В portable-сборке появляется декодер AV1 `libdav1d`, при этом отдельная DLL dav1d не нужна. Встроенный декодер FFmpeg `av1` остаётся доступным для сравнения и явного выбора через `--vd=av1`.
 
 Целевой тест производительности `tests/test_t90_dav1d_av1_benchmark.ps1` сравнивает встроенный аппаратный декодер `av1` (`-hwaccel auto`) с программным `libdav1d` (`-hwaccel none`). Он проверяет 1, 2, 4, 8 и автоматическое число потоков, повторяет каждый режим, записывает выбранный аппаратный backend, проверяет число декодированных кадров и сохраняет медианный, максимальный и минимальный FPS. Запуск:
 
@@ -104,7 +104,7 @@ powershell -ExecutionPolicy Bypass -File .\agent\run_all_tests.ps1 -Only T90
 | [mpv](https://github.com/mpv-player/mpv) | Медиаплеер |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | Модифицированная система декодирования и обработки медиа |
 | [VVdeC](https://github.com/fraunhoferhhi/vvdec) | Программный декодер H.266 / VVC |
-| [dav1d](https://code.videolan.org/videolan/dav1d) | Программный декодер AV1 1.6.0, статически подключённый к portable-сборке |
+| [dav1d](https://github.com/videolan/dav1d) | Программный декодер AV1 1.6.0, статически подключённый к portable-сборке |
 | [dav2d](https://code.videolan.org/videolan/dav2d) | Программный декодер AV2, статически подключённый к portable-сборке |
 | [libplacebo](https://github.com/haasn/libplacebo) | GPU-рендеринг и обработка видео |
 | [libass](https://github.com/libass/libass) | Рендеринг субтитров |

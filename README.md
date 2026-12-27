@@ -6,7 +6,7 @@
 [![Dolby AC-4](https://img.shields.io/badge/audio-Dolby%20AC--4-success?style=flat-square)](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf)
 [![NVIDIA nvJPEG2000](https://img.shields.io/badge/video-NVIDIA%20nvJPEG2000-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://developer.nvidia.com/nvjpeg2000)
 [![H.266 / VVC](https://img.shields.io/badge/video-H.266%20%2F%20VVC-2962FF?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
-[![AV1 / dav1d](https://img.shields.io/badge/video-AV1%20%2F%20dav1d-5B6CFF?style=flat-square)](https://code.videolan.org/videolan/dav1d)
+[![AV1 / dav1d](https://img.shields.io/badge/video-AV1%20%2F%20dav1d-5B6CFF?style=flat-square)](https://github.com/videolan/dav1d)
 [![AV2 / dav2d](https://img.shields.io/badge/video-AV2%20%2F%20dav2d-FF6D00?style=flat-square)](https://code.videolan.org/videolan/dav2d)
 [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-informational?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases)
 
@@ -85,7 +85,7 @@ The release profile uses D3D11 for ordinary playback. Opening a local ProRes fil
 
 ### VideoLAN dav1d 1.6.0 for AV1
 
-[dav1d](https://code.videolan.org/videolan/dav1d) 1.6.0 is built as a static library and enabled in FFmpeg with `--enable-libdav1d`. This adds the `libdav1d` AV1 decoder to the portable build without a separate dav1d DLL. The native FFmpeg `av1` decoder remains available for comparison and for explicit selection with `--vd=av1`.
+[dav1d](https://github.com/videolan/dav1d) 1.6.0 is built as a static library and enabled in FFmpeg with `--enable-libdav1d`. This adds the `libdav1d` AV1 decoder to the portable build without a separate dav1d DLL. The native FFmpeg `av1` decoder remains available for comparison and for explicit selection with `--vd=av1`.
 
 The targeted performance test `tests/test_t90_dav1d_av1_benchmark.ps1` compares the hardware-only native `av1` path (`-hwaccel auto`) with software-only `libdav1d` (`-hwaccel none`). It tries 1, 2, 4, 8 and automatic thread counts, repeats each mode, records the selected hardware backend, checks the decoded frame count, and reports median, maximum and minimum FPS. Run it with:
 
@@ -104,7 +104,7 @@ Component version numbers and upstream commits should be treated as build-specif
 | [mpv](https://github.com/mpv-player/mpv) | Media player |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | Patched decoding and media framework |
 | [VVdeC](https://github.com/fraunhoferhhi/vvdec) | H.266 / VVC software decoder |
-| [dav1d](https://code.videolan.org/videolan/dav1d) | AV1 software decoder 1.6.0; statically linked in the portable build |
+| [dav1d](https://github.com/videolan/dav1d) | AV1 software decoder 1.6.0; statically linked in the portable build |
 | [dav2d](https://code.videolan.org/videolan/dav2d) | AV2 software decoder; statically linked in the portable build |
 | [libplacebo](https://github.com/haasn/libplacebo) | GPU rendering and video processing |
 | [libass](https://github.com/libass/libass) | Subtitle rendering |
