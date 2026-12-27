@@ -80,3 +80,12 @@ Raw T80/T81 reports are under `R:\tests\results\jpeg2000_simd\`.
 ### Decoder audit
 
 The 3.2.7 decoder audit passed the registered color, ABI, fallback, resource cleanup and pool regression checks. R12 is fixed: an injected nvJPEG2000 allocator destruction failure is logged and returned by `nvjpeg2k_decode_close()` as `AVERROR_EXTERNAL`. FFmpeg may still exit 0 when `avcodec_free_context()` is used because that public helper does not expose the codec close return; T61/T82 verify the callback contract. The full audit table is in `docs/jpeg2000_decoder_audit_3.2.7.md`.
+
+### Component Versions
+
+- **mpv**: v0.42.0-dev-g1df7813ca.
+- **FFmpeg**: n9.0.2-18-g6ea0868f / libavcodec 63.
+- **nvJPEG2000**: 0.12.0.
+- **VVdeC**: 3.4.0-dev (`87e001a`).
+- **libdav2d**: 0.0.1 (API 1.0.0).
+- **yt-dlp**: 2026.12.12.
