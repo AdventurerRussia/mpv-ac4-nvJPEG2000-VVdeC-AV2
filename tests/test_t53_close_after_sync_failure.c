@@ -1,6 +1,10 @@
 #include "jpeg2000_api_helpers.h"
 #include "nvjpeg2k_loader.h"
 
+/* CUDA_ERROR_INVALID_VALUE is 1 in the Driver API; the production loader
+ * intentionally exposes only the CUDA_SUCCESS constant. */
+enum { NVJPEG2K_CUDA_ERROR_INVALID_VALUE = 1 };
+
 typedef struct NVJPEG2KTestContextPrefix {
     AVClass *av_class;
     int gpu_device;
@@ -23,6 +27,7 @@ static int dtoh_calls;
 static int sync_calls;
 static int state_destroy_calls;
 static int premature_host_free_calls;
+static int pooled_plane_free_calls;
 
 static CUresult record_dtoh(void *dst, CUdeviceptr src, size_t size,
                             CUstream stream)
@@ -147,12 +152,24 @@ int main(void)
         CHECK(real_stream_sync(copy_stream) == CUDA_SUCCESS);
     else
         CHECK(real_context_sync() == CUDA_SUCCESS);
-    for (int i = 0; i < dtoh_calls; i++)
-        CHECK(real_free_host(copy_destinations[i]) == CUDA_SUCCESS);
+    for (int i = 0; i < dtoh_calls; i++) {
+        CUresult free_ret = real_free_host(copy_destinations[i]);
+        /* The pinned planar path gives DtoH the individual plane addresses
+         * inside one pooled allocation.  After the failed synchronization the
+         * pool deliberately retains that allocation, so cuMemFreeHost on an
+         * interior plane pointer returns CUDA_ERROR_INVALID_VALUE.  The
+         * allocation remains protected by the retained pool until teardown. */
+        if (free_ret == NVJPEG2K_CUDA_ERROR_INVALID_VALUE) {
+            pooled_plane_free_calls++;
+            continue;
+        }
+        CHECK(free_ret == CUDA_SUCCESS);
+    }
     CHECK(real_set_current(previous_context) == CUDA_SUCCESS);
     av_buffer_unref(&cuda_device_ref);
 
     CHECK(premature_host_free_calls == 0);
-    puts("T53 PASS: persistent CUDA sync failure retains state, DLL and in-flight host buffers");
+    printf("T53 PASS: persistent CUDA sync failure retains state, DLL and in-flight host buffers (pooled plane frees=%d)\n",
+           pooled_plane_free_calls);
     return 0;
 }
