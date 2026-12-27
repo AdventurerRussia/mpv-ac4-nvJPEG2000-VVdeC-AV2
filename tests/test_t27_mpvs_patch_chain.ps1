@@ -62,7 +62,7 @@ foreach ($patch in $patches) {
     }
 }
 
-$d3d11Patch = Get-Content -LiteralPath $patches[4] -Raw
+$d3d11Patch = Get-Content -LiteralPath $patches[5] -Raw
 $allowed = @('meson.build', 'video/out/hwdec/hwdec_cuda.c', 'video/out/hwdec/hwdec_cuda.h',
     'video/out/hwdec/hwdec_cuda_d3d11.c', 'video/out/hwdec/hwdec_cuda_gl.c', 'video/out/hwdec/hwdec_cuda_vk.c')
 $headers = @($d3d11Patch -split '\r?\n' | Where-Object { $_ -match '^diff --git ' })
@@ -73,7 +73,7 @@ foreach ($header in $headers) {
     }
 }
 
-$av2Patch = Get-Content -LiteralPath $patches[3] -Raw
+$av2Patch = Get-Content -LiteralPath $patches[4] -Raw
 $av2Headers = @($av2Patch -split '\r?\n' | Where-Object { $_ -match '^diff --git ' })
 if ((Compare-Object @('diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c',
                       'diff --git a/demux/demux_lavf.c b/demux/demux_lavf.c') $av2Headers)) {
