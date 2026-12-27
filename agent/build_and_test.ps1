@@ -16,6 +16,7 @@ if ($BuildOnly -and ($SkipTests -or $SkipSamples -or $ForceRecompileTests -or $O
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $preflight = Join-Path $PSScriptRoot 'project_preflight.ps1'
+$buildDav1d = Join-Path $PSScriptRoot 'build_dav1d.ps1'
 $fastNvjpeg = Join-Path $PSScriptRoot 'fast_rebuild_nvjpeg.ps1'
 $testRunner = Join-Path $PSScriptRoot 'run_all_tests.ps1'
 $sampleRunner = Join-Path $PSScriptRoot 'test_samples_nvjpeg.ps1'
@@ -80,7 +81,8 @@ if ($Target -eq 'Nvjpeg') {
     Invoke-ProjectScript $fastNvjpeg
 }
 if ($Target -in @('Ffmpeg', 'All')) {
-    Invoke-MsysBuild 'cd /r/src/ffmpeg-upstream && make -j$(nproc) && make install'
+    Invoke-ProjectScript $buildDav1d
+    Invoke-MsysBuild 'export PKG_CONFIG_PATH=/r/install/lib/pkgconfig:$PKG_CONFIG_PATH && cd /r/src/ffmpeg-upstream && ./configure --prefix=/r/install --enable-shared --disable-static --disable-doc --disable-debug --enable-gpl --enable-version3 --enable-ffnvcodec --enable-libvvdec --enable-libdav1d --enable-libdav2d && make -j$(nproc) && make install'
 }
 if ($Target -in @('Mpv', 'All')) {
     Invoke-MsysBuild 'ninja -C /r/mpv-build-cuda-short mpv.exe libmpv-2.dll'

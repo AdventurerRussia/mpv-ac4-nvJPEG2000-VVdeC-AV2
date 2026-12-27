@@ -14,6 +14,7 @@ A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
 - **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
+- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. When an AV1 stream has no active hardware decoder, the bundled Lua profile selects `libdav1d` automatically; hardware AV1 decoding remains selected when the GPU and driver provide it.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
 Exact component versions and source commits are recorded in the release notes.
@@ -67,6 +68,8 @@ The portable package automatically loads `scripts/jpeg2000_autotune.lua`. Before
 
 Autotuning and codec-specific detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. The `d3d11va,nvdec` list still lets mpv select the CUDA-only JPEG 2000 hardware configuration automatically when the early guard is unavailable. `nvidia-smi.exe` is optional and is used for telemetry. During an uncached JPEG 2000 probe the GUI samples NVIDIA hardware once per second. When the core thread tests finish, the report closes and sampling stops; pressing F1 later can show the last report and resume sampling while it is visible. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
 
+For AV1, the same profile pauses before the first frame. With `hwdec=no` or `hwdec=software`, it selects `vd=libdav1d` before mpv creates the decoder, then releases the pause after `file-loaded`; no temporary native decoder is opened. When hardware decoding is requested, it keeps the active D3D11VA, NVDEC or other hardware path and lets mpv's normal decoder ordering fall back to `libdav1d` if the adapter cannot decode AV1. The active `vd` option is restored when the file ends.
+
 #### ProRes Vulkan Video
 
 The release profile uses D3D11 for ordinary playback. Opening a local ProRes file invokes the reviewed script before mpv creates the decoder, so supported NVIDIA drivers can use Vulkan Video without a separate launcher or per-file profile. The renderer is returned to the portable D3D11 defaults when the file ends or the next file starts.
@@ -79,6 +82,18 @@ The release profile uses D3D11 for ordinary playback. Opening a local ProRes fil
 
 [dav2d](https://code.videolan.org/videolan/dav2d) is integrated as `libdav2d`, statically linked into FFmpeg. It supports the formats and metadata implemented by this integration and registers an AV2 parser and common IVF, Matroska and MP4 container identifiers.
 
+### VideoLAN dav1d 1.6.0 for AV1
+
+[dav1d](https://code.videolan.org/videolan/dav1d) 1.6.0 is built as a static library and enabled in FFmpeg with `--enable-libdav1d`. This adds the `libdav1d` AV1 decoder to the portable build without a separate dav1d DLL. The native FFmpeg `av1` decoder remains available for comparison and for explicit selection with `--vd=av1`.
+
+The targeted performance test `tests/test_t90_dav1d_av1_benchmark.ps1` decodes the same AV1 fixture with the native `av1` path (`-hwaccel auto`) and software `libdav1d`, tries 1, 2, 4, 8 and automatic thread counts, repeats each mode, and reports median, maximum and minimum FPS. Run it with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\agent\run_all_tests.ps1 -Only T90
+```
+
+Use `-InputPath`, `-Frames` and `-Runs` with the test script directly to benchmark another AV1 file or a longer sample. Results are written to `tests/results/dav1d_av1_benchmark/latest/`.
+
 Component version numbers and upstream commits should be treated as build-specific values. Exact source versions used for a release are documented in that release's notes.
 
 ### Components
@@ -88,6 +103,7 @@ Component version numbers and upstream commits should be treated as build-specif
 | [mpv](https://github.com/mpv-player/mpv) | Media player |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | Patched decoding and media framework |
 | [VVdeC](https://github.com/fraunhoferhhi/vvdec) | H.266 / VVC software decoder |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | AV1 software decoder 1.6.0; statically linked in the portable build |
 | [dav2d](https://code.videolan.org/videolan/dav2d) | AV2 software decoder; statically linked in the portable build |
 | [libplacebo](https://github.com/haasn/libplacebo) | GPU rendering and video processing |
 | [libass](https://github.com/libass/libass) | Subtitle rendering |
@@ -196,7 +212,8 @@ pacman -S --needed --noconfirm git base-devel mingw-w64-ucrt-x86_64-toolchain \
     mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf \
     mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja \
     mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-libass \
-    mingw-w64-ucrt-x86_64-libplacebo mingw-w64-ucrt-x86_64-cmake
+    mingw-w64-ucrt-x86_64-libplacebo mingw-w64-ucrt-x86_64-cmake \
+    mingw-w64-ucrt-x86_64-dav1d
 ```
 
 ### 2. Clone and Patch FFmpeg 9.0.2
@@ -240,6 +257,7 @@ Install a compatible dav2d build and its `dav2d.pc` before enabling `--enable-li
     --enable-gpl \
     --enable-version3 \
     --enable-libvvdec \
+    --enable-libdav1d \
     --enable-libdav2d
 
 make -j$(nproc)
@@ -247,7 +265,7 @@ make install
 cd ..
 ```
 
-The `--enable-libdav2d` option must correspond to the installed build/configuration added by the dav2d patch. Verify `./configure --help` and the actual patch before relying on this command.
+The `--enable-libdav1d` option requires dav1d 1.6.0 (or a compatible 1.x build) and its `dav1d.pc` file. The `--enable-libdav2d` option must correspond to the installed build/configuration added by the dav2d patch. Verify `./configure --help`, `pkg-config --modversion dav1d`, and the actual patches before relying on this command.
 
 ### 3. Apply mpv integration patches
 

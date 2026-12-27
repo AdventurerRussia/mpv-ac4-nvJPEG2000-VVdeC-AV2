@@ -201,6 +201,8 @@ $filesToSync = @(
     'CONTRIBUTING.md',
     '.gitattributes',
     'GEMINI.md',
+    'README.md',
+    'README.ru.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
@@ -215,6 +217,7 @@ $filesToSync = @(
     'agent/create_github_release.ps1',
     'agent/sync_release_notes.ps1',
     'agent/build_and_test.ps1',
+    'agent/build_dav1d.ps1',
     'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',
     'agent/git_status_all.ps1',
@@ -241,7 +244,7 @@ $testHelperNames = @(
     'test_process.ps1', 'test_jpeg2000_color_precision.py',
     'test_jpeg2000_low_precision_range.py', 'test_jpeg2000_yuv_hint.py',
     'test_release_source_guard.ps1', 'test_release_payload_guard.py', 'test_build_provenance.py',
-    'test_release_upload_guard.py'
+    'test_release_upload_guard.py', 'test_jpeg2000_autotune.lua'
 )
 $agentSourceNames = @(
     'audit.ps1', 'benchmark_nvjpeg2k_pack.ps1', 'build_and_test.ps1', 'build_provenance.ps1',
@@ -359,6 +362,7 @@ $stagePaths = @(
     '.gitattributes',
     'GEMINI.md',
     'README.md',
+    'README.ru.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-07.md',
     'docs/jpeg2000_cuda_format_matrix_2026-12-13.md',
@@ -373,6 +377,7 @@ $stagePaths = @(
     'agent/create_github_release.ps1',
     'agent/sync_release_notes.ps1',
     'agent/build_and_test.ps1',
+    'agent/build_dav1d.ps1',
     'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',
     'agent/git_status_all.ps1',

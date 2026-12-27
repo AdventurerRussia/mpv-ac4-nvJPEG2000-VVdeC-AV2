@@ -124,6 +124,7 @@ $integrationMap = @{
     'T77' = 'test_t77_threaded_sysmem_sync'
     'T88' = 'test_t88_hwdec_profile'
     'T89' = 'test_t89_hwdec_profile_runtime'
+    'T90' = 'test_t90_dav1d_av1_benchmark'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -301,6 +302,7 @@ if ($targeted) {
     if ($requestedIds -contains 'T79') { $integrationTests += $integrationMap['T79'] }
     if ($requestedIds -contains 'T81') { $integrationTests += $integrationMap['T81'] }
     if ($requestedIds -contains 'T82') { $integrationTests += $integrationMap['T82'] }
+    if ($requestedIds -contains 'T90') { $integrationTests += $integrationMap['T90'] }
 } else {
     $psExe = (Get-Command powershell.exe).Source
     foreach ($bgName in $cpuParallelTests) {
@@ -340,6 +342,8 @@ foreach ($testName in $integrationTests) {
             $fuzzArguments = @{ Fuzz = $Fuzz }
             $output = @(& $testPath @fuzzArguments)
         } elseif ($testName -eq 'test_t62_rgb_bt709_auto') {
+            $output = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPath)
+        } elseif ($testName -eq 'test_t90_dav1d_av1_benchmark') {
             $output = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPath)
         } else {
             $output = @(& $testPath)

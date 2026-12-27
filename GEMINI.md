@@ -131,7 +131,7 @@ The release uploader pins a new tag to the exact clean `main` commit that was pu
 
 ---
 
-## 4. Development & Audit Rules (T01–T89)
+## 4. Development & Audit Rules (T01–T90)
 When working on decoder tasks and audit items:
 **Mandatory defect resolution.** Whenever an audit, test, diagnostic, or implementation task confirms a defect in the project, begin fixing it immediately. Reproduce it with a focused failing regression where practical, implement the correction, rebuild, and verify the regression and affected suites. Continue with the next confirmed defect until the in-scope findings are resolved. If an external dependency or required user input genuinely blocks a fix, document the reproduction, blocker, and remaining work, and continue with independent fixes.
 
@@ -241,6 +241,7 @@ When working on decoder tasks and audit items:
   - `tests/test_t73_av2_patch_separation.ps1` and `tests/test_t74_patch_separation.ps1` — verify that AV2 demux/timing changes stay in their own patch and that all nine published patches have isolated scopes and matching mirror copies.
   - `tests/test_t88_hwdec_profile.ps1` — verifies the D3D11VA-first release profile, the CUDA-only JPEG 2000 selection contract, and the Lua autotuner's JPEG 2000 override/restore behavior.
   - `tests/test_t89_hwdec_profile_runtime.ps1` — stages the portable player with executable-directory scripts enabled and verifies that the Lua guard selects `nvdec` before a real JPEG 2000 decoder initialization.
+  - `tests/test_t90_dav1d_av1_benchmark.ps1` — targeted AV1 decoder performance test. It compares FFmpeg's native `av1` path with `-hwaccel auto` against software `libdav1d`, tries 1/2/4/8/automatic thread counts, repeats each mode, and writes JSON/Markdown plus raw logs under `tests/results/dav1d_av1_benchmark/`. Run it with `agent/run_all_tests.ps1 -Only T90`; it is intentionally excluded from the default suite because it is hardware and workload dependent.
   - `tests/test_cuda_d3d11_faults.ps1` and `tests/test_cuda_d3d11_faults.c` — standalone injected-fault regression suite (9 scenarios) for the production `hwdec_cuda_d3d11.c` mapper. Run from the project root (`R:\tests\test_cuda_d3d11_faults.ps1`).
   - `tests/test_environment_guards.ps1` — standalone regression tests for `agent/env.ps1` physical-root and `R:` mount guards. Run from the project root.
   - `tests/test_msys_stage_concurrency.ps1` and `tests/test_msys_stage_stub.c` — standalone concurrent runtime-DLL staging test for `agent/msys.ps1` using a compiled stub `bash.exe`. Run from the project root.
@@ -286,7 +287,7 @@ When working on decoder tasks and audit items:
   - `agent/doctor.ps1` — Read-only development environment health check with optional release/NVIDIA requirements and JSON output.
   - `agent/dev.ps1` — Short developer workflow for status, diagnostics, focused nvJPEG2000 iteration, and changed-file build/test routing; transcripts go to `logs/dev/`.
   - `agent/iterate_nvjpeg.ps1` — One-build/one-smoke decoder feedback loop for FFmpeg and/or the portable player.
-  - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T87, with gaps where tests do not exist), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, the codec matrix, and default T59/T60 and T62–T87. T54, T57, T58, T61, T79, T81, and T82 are targeted; T32, T38, T43, and T46 are explicit opt-ins.
+  - `agent/run_all_tests.ps1` — Runs the numbered suite across `tests/` (T01–T90, with gaps where tests do not exist), including automated compilation, production FFmpeg API tests, D3D11 pixel parity, the codec matrix, and default T59/T60 and T62–T87. T54, T57, T58, T61, T79, T81, T82, and T90 are targeted; T32, T38, T43, and T46 are explicit opt-ins.
   - `agent/check_test_registry.ps1` — Release guard called by `project_preflight.ps1 -Release` and `create_github_release.ps1` (including `-DryRun`). Fails closed if any test in `tests/` is missing from `agent/run_all_tests.ps1` (or `test_t68_release_guards.ps1`) or is not documented in `GEMINI.md`, listing the exact files so the agent can wire them into the default suite or an explicit `-Only`/`-Include*` flag and update `GEMINI.md`.
   - `agent/j2k_tools.py`, `agent/make_test_streams.ps1`, and `agent/j2k_compare.ps1` — JPEG 2000 inspection, deterministic fixture preparation, and native-versus-nvJPEG2000 comparison.
   - `agent/build_fault_injection.ps1` and `agent/fault_injection_overlay.py` — Isolated FI DLL build and temporary source instrumentation.
@@ -301,6 +302,7 @@ When working on decoder tasks and audit items:
   - `agent/check_release_decoder.ps1` — Release guard for fault-injection markers in decoder source, patches, runtime DLLs, and staged packages.
   - `agent/check_release_artifacts.ps1` — Checks mpv/FFmpeg build IDs and core FFmpeg DLL versions against the release notes.
   - `agent/build_and_test.ps1` — Unified current-target build, runtime audit, regression tests, and sample verification entry point.
+  - `agent/build_dav1d.ps1` — Downloads, verifies, builds and installs pinned dav1d 1.6.0 as a static library before the FFmpeg build enables `libdav1d`.
   - `agent/verify_runtime_dlls.ps1` — Recursive PE import audit for the player and release staging directories.
   - `agent/docs.ps1` / `agent/doc_tool.py` — Vendor documentation fetch, HTML/PDF normalization, chunk indexing, and fast search.
   - `agent/git_status_all.ps1` — Read-only status report for FFmpeg, mpv, and the release mirror.
@@ -308,7 +310,7 @@ When working on decoder tasks and audit items:
   - `agent/sync_release_repo.ps1` — Synchronizes release metadata/tooling and optionally commits/pushes the mirror with explicit switches.
   - `agent/create_github_release.ps1` — Version-aware GitHub release and ZIP uploader with dry-run and safe overwrite modes.
   - `agent/msys.ps1` — Runner for commands inside the MSYS2 UCRT64 toolchain environment.
-- `MPV PLAYER AC-4/` — Ready-to-run portable distribution of mpv with nvJPEG2000, AC-4, VVdeC, and AV2 (`libdav2d`).
+- `MPV PLAYER AC-4/` — Ready-to-run portable distribution of mpv with nvJPEG2000, AC-4, VVdeC, AV1 (`libdav1d` 1.6.0), and AV2 (`libdav2d`).
 - `mpv-ac4-repo/` — Local clone of the GitHub source/release mirror (`origin main`); it contains project helper scripts and test source snapshots, while toolchains, media fixtures, source trees and build/install artifacts remain in the workspace.
 - `patches/` — Standalone patch files for FFmpeg and mpv. Note that `ffmpeg-9.0.2-libvvdec.patch` resides in `mpv-ac4-repo/patches/` (not in root `patches/`).
 - `tests/audit/findings.json` — Current audit registry; `tests/results/audit/` contains the latest Markdown/JSON report and run evidence.

@@ -8,10 +8,14 @@ local periodic_timers = {}
 local nvidia_sample_calls = 0
 local osd_update_calls = 0
 local osd_text_messages = {}
+local command_calls = {}
+local probe_codec_output = "jpeg2000\n"
 local current_properties = {
     hwdec = "d3d11va",
+    ["hwdec-current"] = "no",
     ["gpu-api"] = "d3d11",
     ["gpu-context"] = "d3d11",
+    vd = "jpeg2000_nvjpeg",
 }
 local pause_set_calls = 0
 local mp = {
@@ -67,7 +71,7 @@ local mp = {
                 return false
             end
             if has_arg("show_entries") then
-                return {status = 0, stdout = "jpeg2000\n", stderr = ""}
+                return {status = 0, stdout = probe_codec_output, stderr = ""}
             end
             if has_arg("query-gpu=utilization") then
                 nvidia_sample_calls = nvidia_sample_calls + 1
@@ -88,12 +92,16 @@ local mp = {
         end
         return nil
     end,
+    command = function(value)
+        command_calls[#command_calls + 1] = tostring(value)
+    end,
 }
 local utils = {
     join_path = function(first, second)
         if not first or first == "" then return second end
         return tostring(first) .. "/" .. tostring(second)
     end,
+    file_info = function() return {size = 1, mtime = 1} end,
     format_json = function() return "valid" end,
     parse_json = function(raw)
         if raw == "valid" then return {version = 7, entries = {}} end
@@ -115,6 +123,9 @@ return {
     apply_threads = apply_threads, restore_override = restore_override,
     select_jpeg2000_cuda = select_jpeg2000_cuda,
     restore_jpeg2000_cuda_options = restore_jpeg2000_cuda_options,
+    select_av1_dav1d = select_av1_dav1d,
+    restore_av1_dav1d_options = restore_av1_dav1d_options,
+    handle_av1_file_loaded = handle_av1_file_loaded,
     pause_for_probe = pause_for_probe, restore_probe_pause = restore_probe_pause,
     pause_state = pause_state,
     update_zero_copy_report = update_zero_copy_report,
@@ -219,6 +230,37 @@ assert(current_properties.hwdec == "no", "user hwdec change was overwritten")
 assert(current_properties["gpu-api"] == "d3d11", "unchanged gpu-api was not restored")
 assert(current_properties["gpu-context"] == "d3d11", "unchanged gpu-context was not restored")
 current_properties.hwdec = "d3d11va"
+
+-- AV1 starts paused before decoder creation. With an explicitly software
+-- hwdec profile, libdav1d is selected before decoder initialization and the
+-- first file-loaded event only releases the startup pause.
+probe_codec_output = "av1\n"
+current_pause = false
+current_properties.hwdec = "no"
+current_properties["hwdec-current"] = "no"
+current_properties.vd = "jpeg2000_nvjpeg"
+api.detect_video_path("software-av1.mkv")
+assert(api.pause_state(), "AV1 detection did not pause before decoder selection")
+assert(current_properties.vd == "libdav1d", "software AV1 was not selected before decoder initialization")
+assert(#command_calls == 0, "software AV1 requested a late decoder reload")
+api.handle_av1_file_loaded()
+assert(not api.pause_state(), "AV1 file-loaded did not restore playback pause state")
+api.restore_av1_dav1d_options()
+assert(current_properties.vd == "jpeg2000_nvjpeg", "AV1 decoder option was not restored")
+
+-- An active hardware decoder keeps the configured decoder and does not reload.
+probe_codec_output = "av1\n"
+current_pause = false
+current_properties.hwdec = "d3d11va"
+current_properties["hwdec-current"] = "d3d11va"
+current_properties.vd = "jpeg2000_nvjpeg"
+api.detect_video_path("hardware-av1.mkv")
+api.handle_av1_file_loaded()
+assert(current_properties.vd == "jpeg2000_nvjpeg", "hardware AV1 path was replaced by libdav1d")
+assert(not api.pause_state(), "hardware AV1 path left playback paused")
+
+probe_codec_output = "jpeg2000\n"
+current_properties["hwdec-current"] = "no"
 
 assert(not api.pause_state(), "test playback should start unpaused")
 api.pause_for_probe()
