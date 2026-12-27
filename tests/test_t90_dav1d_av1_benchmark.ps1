@@ -64,6 +64,10 @@ function Invoke-DecodeBenchmark {
         # path.  Let FFmpeg select the installed DXVA/D3D11/CUDA backend so
         # the comparison measures the actual built-in decoder path.
         $arguments += @('-hwaccel', 'auto')
+    } else {
+        # Keep the Dav1d side of the comparison strictly software-only even
+        # if a future FFmpeg default starts probing hardware automatically.
+        $arguments += @('-hwaccel', 'none')
     }
     $arguments += @(
         '-threads', [string]$Threads, '-c:v', $Decoder, '-i', $InputPath,
