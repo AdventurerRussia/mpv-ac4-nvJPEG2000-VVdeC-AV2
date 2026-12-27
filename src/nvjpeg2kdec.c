@@ -198,8 +198,12 @@ typedef struct NVJPEG2KContext {
 
     NVJPEG2KCachedBlock   dev_cache[NVJPEG2K_ALLOC_CACHE_SLOTS];
     int                   dev_cache_count;
+    NVJPEG2KCachedBlock   dev_failed[NVJPEG2K_ALLOC_CACHE_SLOTS];
+    int                   dev_failed_count;
     NVJPEG2KCachedBlock   pinned_cache[NVJPEG2K_ALLOC_CACHE_SLOTS];
     int                   pinned_cache_count;
+    NVJPEG2KCachedBlock   pinned_failed[NVJPEG2K_ALLOC_CACHE_SLOTS];
+    int                   pinned_failed_count;
 
     AVCodecContext       *sw;
     int                   setup_finished;
@@ -1822,6 +1826,18 @@ static int free_device_cache(NVJPEG2KContext *ctx)
         }
     }
     ctx->dev_cache_count = out;
+    out = 0;
+    for (int i = 0; i < ctx->dev_failed_count; i++) {
+        NVJPEG2KCachedBlock block = ctx->dev_failed[i];
+        if (!block.ptr)
+            continue;
+        if (cuda_free_device_checked(ctx, (CUdeviceptr)(uintptr_t)block.ptr,
+                                     "free_device_cache/failed") < 0) {
+            ctx->dev_failed[out++] = block;
+            failed = 1;
+        }
+    }
+    ctx->dev_failed_count = out;
     return failed ? AVERROR_EXTERNAL : 0;
 }
 
@@ -1839,6 +1855,17 @@ static int free_pinned_cache(NVJPEG2KContext *ctx)
         }
     }
     ctx->pinned_cache_count = out;
+    out = 0;
+    for (int i = 0; i < ctx->pinned_failed_count; i++) {
+        NVJPEG2KCachedBlock block = ctx->pinned_failed[i];
+        if (!block.ptr)
+            continue;
+        if (cuda_free_host_checked(ctx, block.ptr, "free_pinned_cache/failed") < 0) {
+            ctx->pinned_failed[out++] = block;
+            failed = 1;
+        }
+    }
+    ctx->pinned_failed_count = out;
     return failed ? AVERROR_EXTERNAL : 0;
 }
 
@@ -1847,15 +1874,20 @@ static int retain_failed_device_free(NVJPEG2KContext *ctx, CUdeviceptr ptr,
 {
     if (!ptr)
         return 0;
-    if (ctx->dev_cache_count >= NVJPEG2K_ALLOC_CACHE_SLOTS) {
-        av_log(NULL, AV_LOG_ERROR,
-               "nvjpeg2k: unable to retain failed cuMemFree pointer in %s\n",
-               where);
-        return AVERROR(ENOMEM);
+    if (ctx->dev_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->dev_cache[ctx->dev_cache_count++] =
+            (NVJPEG2KCachedBlock){ (void *)(uintptr_t)ptr, size };
+        return 0;
     }
-    ctx->dev_cache[ctx->dev_cache_count++] =
-        (NVJPEG2KCachedBlock){ (void *)(uintptr_t)ptr, size };
-    return 0;
+    if (ctx->dev_failed_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->dev_failed[ctx->dev_failed_count++] =
+            (NVJPEG2KCachedBlock){ (void *)(uintptr_t)ptr, size };
+        return 0;
+    }
+    av_log(NULL, AV_LOG_ERROR,
+           "nvjpeg2k: unable to retain failed cuMemFree pointer in %s\n",
+           where);
+    return AVERROR(ENOMEM);
 }
 
 static int retain_failed_host_free(NVJPEG2KContext *ctx, void *ptr,
@@ -1863,15 +1895,20 @@ static int retain_failed_host_free(NVJPEG2KContext *ctx, void *ptr,
 {
     if (!ptr)
         return 0;
-    if (ctx->pinned_cache_count >= NVJPEG2K_ALLOC_CACHE_SLOTS) {
-        av_log(NULL, AV_LOG_ERROR,
-               "nvjpeg2k: unable to retain failed cuMemFreeHost pointer in %s\n",
-               where);
-        return AVERROR(ENOMEM);
+    if (ctx->pinned_cache_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->pinned_cache[ctx->pinned_cache_count++] =
+            (NVJPEG2KCachedBlock){ ptr, size };
+        return 0;
     }
-    ctx->pinned_cache[ctx->pinned_cache_count++] =
-        (NVJPEG2KCachedBlock){ ptr, size };
-    return 0;
+    if (ctx->pinned_failed_count < NVJPEG2K_ALLOC_CACHE_SLOTS) {
+        ctx->pinned_failed[ctx->pinned_failed_count++] =
+            (NVJPEG2KCachedBlock){ ptr, size };
+        return 0;
+    }
+    av_log(NULL, AV_LOG_ERROR,
+           "nvjpeg2k: unable to retain failed cuMemFreeHost pointer in %s\n",
+           where);
+    return AVERROR(ENOMEM);
 }
 
 /* NVJ2K_PARSER_BEGIN */
@@ -3043,13 +3080,19 @@ static int nv_dev_free(void *opaque, void *ptr, size_t size, void *stream)
     if (rounded <= min_size) {
         cr = ctx->fn.MemFree ?
              ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ptr) : (CUresult)-1;
+        if (cr != CUDA_SUCCESS)
+            retain_failed_device_free(ctx, (CUdeviceptr)(uintptr_t)ptr, rounded,
+                                      "nv_dev_free/direct");
         return cr == CUDA_SUCCESS ? 0 : -1;
     }
     cr = ctx->fn.MemFree ?
          ctx->fn.MemFree((CUdeviceptr)(uintptr_t)ctx->dev_cache[min_idx].ptr) :
          (CUresult)-1;
-    if (cr != CUDA_SUCCESS)
+    if (cr != CUDA_SUCCESS) {
+        retain_failed_device_free(ctx, (CUdeviceptr)(uintptr_t)ptr, rounded,
+                                  "nv_dev_free/evict");
         return -1;
+    }
     ctx->dev_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };
     return 0;
 }
@@ -3087,12 +3130,16 @@ static int nv_pinned_free(void *opaque, void *ptr, size_t size, void *stream)
         return -1;
     if (rounded <= min_size) {
         cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ptr) : (CUresult)-1;
+        if (cr != CUDA_SUCCESS)
+            retain_failed_host_free(ctx, ptr, rounded, "nv_pinned_free/direct");
         return cr == CUDA_SUCCESS ? 0 : -1;
     }
     cr = ctx->fn.MemFreeHost ? ctx->fn.MemFreeHost(ctx->pinned_cache[min_idx].ptr) :
          (CUresult)-1;
-    if (cr != CUDA_SUCCESS)
+    if (cr != CUDA_SUCCESS) {
+        retain_failed_host_free(ctx, ptr, rounded, "nv_pinned_free/evict");
         return -1;
+    }
     ctx->pinned_cache[min_idx] = (NVJPEG2KCachedBlock){ ptr, rounded };
     return 0;
 }
@@ -4509,6 +4556,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
         }
     } else {
         NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
+        int retained_pool = 0;
         if (tstate && tstate->pinned_frame_pool_ref) {
             NVJPEG2KPinnedFramePool *pool =
                 (NVJPEG2KPinnedFramePool *)tstate->pinned_frame_pool_ref->data;
@@ -4516,6 +4564,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
             pool->closed = 1;
             pool->retain_on_error = 1;
             ff_mutex_unlock(&pool->mutex);
+            retained_pool = 1;
         }
         /* Do not destroy asynchronous CUDA state when context entry or the
          * final stream synchronization failed. Keep its DLLs loaded so any
@@ -4524,12 +4573,16 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
                            ctx->cuda_stream || ctx->sync_event || ctx->pack_module ||
                            ctx->xyz12_pack_module || ctx->ya_pack_module ||
                            ctx->sysmem_packed_dev || ctx->sysmem_packed_host ||
-                           ctx->dev_cache_count > 0 || ctx->pinned_cache_count > 0;
+                           ctx->dev_cache_count > 0 || ctx->pinned_cache_count > 0 ||
+                           ctx->dev_failed_count > 0 || ctx->pinned_failed_count > 0 ||
+                           retained_pool;
         for (int i = 0; i < MAX_COMPONENTS; i++)
             retain_cuda_dlls |= !!ctx->dev_buf[i] || !!ctx->host_buf[i];
-        if (retain_cuda_dlls)
+        if (retain_cuda_dlls) {
             av_log(avctx, AV_LOG_WARNING,
                    "nvjpeg2k: retaining CUDA resources and DLL references until process teardown\n");
+            close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+        }
         /* A DtoH copy may still reference host_buf when synchronization has
          * failed. Retain pinned destinations along with device buffers and
          * the decoder state; releasing them would assume completion that has

@@ -327,7 +327,8 @@ static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
 
     if (!dst || !src || !width || !height ||
         (bpp != 1 && bpp != 2) || (dst_b != 1 && dst_b != 2) ||
-        prec < 1 || prec > 16 || shift >= 32 || shift <= -32 ||
+        prec < 1 || prec > 16 || depth < 1 || depth > dst_b * 8 ||
+        shift >= 32 || shift <= -32 ||
         width > SIZE_MAX / (size_t)bpp || width > SIZE_MAX / (size_t)dst_b ||
         dst_stride < 0 || (size_t)dst_stride < (size_t)width * dst_b ||
         src_pitch < (size_t)width * bpp ||
