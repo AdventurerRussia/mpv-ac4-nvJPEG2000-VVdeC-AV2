@@ -149,6 +149,8 @@ if (-not (Test-Path -LiteralPath $NotesPath)) { throw "Release notes not found: 
 $powerShell = (Get-Command powershell.exe).Source
 & $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_sources.ps1') -Mode Publish
 if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: source guard failed.' }
+& $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_test_registry.ps1') -ProjectRoot $projectRoot
+if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: unregistered or undocumented test(s) found in tests/. Wire them into agent/run_all_tests.ps1 (default or explicit -Only/-Include*) and document them in GEMINI.md before publishing.' }
 & $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build_provenance.ps1') -Mode Verify
 if ($LASTEXITCODE -ne 0) { throw 'GitHub publication blocked: build provenance check failed.' }
 & $powerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check_release_payload.ps1') -ZipPath $ZipPath

@@ -133,6 +133,10 @@ if ($Release) {
     $provenanceOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $provenance -Mode Verify 2>&1)
     $provenanceExit = $LASTEXITCODE
     Add-Check 'release build provenance matches current sources' ($provenanceExit -eq 0) (($provenanceOutput | ForEach-Object { $_.ToString() }) -join ' ')
+    $testRegistryGuard = Join-Path $PSScriptRoot 'check_test_registry.ps1'
+    $testRegistryOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $testRegistryGuard -ProjectRoot $projectRoot 2>&1)
+    $testRegistryExit = $LASTEXITCODE
+    Add-Check 'all tests registered and documented in GEMINI.md' ($testRegistryExit -eq 0) (($testRegistryOutput | ForEach-Object { $_.ToString() }) -join ' ')
     if ($Version -notmatch '^\d+\.\d+\.\d+$') {
         Add-Check 'release version' $false ("invalid version: '$Version' (expected MAJOR.MINOR.PATCH)")
     } else {
