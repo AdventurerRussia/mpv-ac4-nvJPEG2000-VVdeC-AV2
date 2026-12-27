@@ -185,6 +185,7 @@ Assert-NewFilePatchMatchesSource `
 Write-Host '  verified all new mpv patch files against the current source.' -ForegroundColor Green
 
 $filesToSync = @(
+    'CONTRIBUTING.md',
     '.gitattributes',
     'GEMINI.md',
     'docs/jpeg2000_decoder_audit_2.9.0_2026-12-19.md',
@@ -340,6 +341,7 @@ if (-not $Commit) {
 }
 
 $stagePaths = @(
+    'CONTRIBUTING.md',
     '.gitattributes',
     'GEMINI.md',
     'README.md',
@@ -394,7 +396,15 @@ if ($cachedCode -ne 1) {
 }
 
 if (-not $CommitMessage) {
-    $CommitMessage = if ($Version) { "Release v$Version" } else { 'Sync project tooling and decoder sources' }
+    $CommitMessage = if ($Version) {
+        "release(v$Version): synchronize release artifacts and notes"
+    } else {
+        'chore(sync): synchronize release mirror and decoder snapshots'
+    }
+}
+if ($CommitMessage -notmatch '^[a-z]+(?:\([^)]{1,40}\))?:\s+\S' -or
+    $CommitMessage -match '^(?:Release|Sync project tooling|update|fix)(?:\s|$)') {
+    throw "Commit message '$CommitMessage' does not follow CONTRIBUTING.md. Use '<type>(<scope>): <specific summary>'."
 }
 Invoke-MirrorGit @('commit', '-m', $CommitMessage) | Out-Null
 
