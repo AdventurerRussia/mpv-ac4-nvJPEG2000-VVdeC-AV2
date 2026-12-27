@@ -40,7 +40,6 @@ local o = {
     ffprobe_path = "auto",
     show_osd = true,
     prores_vulkan = true,
-    av1_dav1d = true,
 }
 options.read_options(o, "jpeg2000-autotune")
 
@@ -59,9 +58,6 @@ local tool_cache_time = {}
 local stream_cache = {}
 local prores_saved_options
 local jpeg2000_saved_options
-local av1_saved_options
-local av1_pause_override
-local av1_pending
 local report_overlay
 local report_hide_timer
 local power_profile_log_capture_available = false
@@ -1802,135 +1798,6 @@ local jpeg2000_cuda_properties = {
     {name = "gpu-context", value = "d3d11"},
 }
 
-local av1_dav1d_properties = {
-    {name = "vd", value = "libdav1d"},
-}
-
-local function restore_av1_dav1d_options()
-    local saved = av1_saved_options
-    if not saved then
-        return
-    end
-
-    for _, item in ipairs(av1_dav1d_properties) do
-        local current = mp.get_property(item.name, "")
-        -- Preserve an explicit user decoder change made while the AV1 file
-        -- was playing. Restore only the value selected by this script.
-        if current == item.value then
-            mp.set_property(item.name, saved[item.name])
-        else
-            msg.verbose("av1-dav1d: keeping user change to " .. item.name)
-        end
-    end
-    msg.info("av1-dav1d: restored the configured video decoder")
-    av1_saved_options = nil
-end
-
-local function pause_for_av1_selection()
-    if av1_pause_override then
-        return
-    end
-
-    local current = pause_state()
-    if current then
-        return
-    end
-
-    local ok, error_string = set_pause_state(true)
-    if not ok then
-        msg.warn("av1-dav1d: could not pause before decoder selection: " .. tostring(error_string))
-        return
-    end
-    av1_pause_override = {previous = current, value = true}
-end
-
-local function restore_av1_pause()
-    local override = av1_pause_override
-    if not override then
-        return
-    end
-    av1_pause_override = nil
-
-    -- Preserve an explicit pause change made while the decoder was selected.
-    if pause_state() ~= override.value then
-        msg.verbose("av1-dav1d: keeping user pause change")
-        return
-    end
-    local ok, error_string = set_pause_state(override.previous)
-    if not ok then
-        msg.warn("av1-dav1d: could not restore playback pause state: " .. tostring(error_string))
-    end
-end
-
-local function select_av1_dav1d()
-    if av1_saved_options then
-        return true
-    end
-
-    local saved = {}
-    for _, item in ipairs(av1_dav1d_properties) do
-        saved[item.name] = mp.get_property(item.name, "")
-    end
-    av1_saved_options = saved
-
-    local failed = {}
-    for _, item in ipairs(av1_dav1d_properties) do
-        local ok = mp.set_property(item.name, item.value)
-        if ok == false or mp.get_property(item.name, "") ~= item.value then
-            failed[#failed + 1] = item.name
-        end
-    end
-
-    if #failed > 0 then
-        msg.warn("av1-dav1d: could not set " .. table.concat(failed, ", "))
-        for _, item in ipairs(av1_dav1d_properties) do
-            if mp.get_property(item.name, "") == item.value then
-                mp.set_property(item.name, saved[item.name])
-            end
-        end
-        av1_saved_options = nil
-        return false
-    end
-
-    msg.info("av1-dav1d: selected dav1d 1.6.0 for software AV1 decoding")
-    return true
-end
-
-local function hardware_decoder_active()
-    local hwdec = trim(mp.get_property("hwdec-current", "no")):lower()
-    return hwdec ~= "" and hwdec ~= "no" and hwdec ~= "software"
-end
-
-local function handle_av1_file_loaded()
-    if not av1_pending or not o.av1_dav1d then
-        return
-    end
-
-    if hardware_decoder_active() then
-        av1_pending = false
-        restore_av1_pause()
-        msg.info("av1-dav1d: keeping active hardware AV1 decoder "
-            .. mp.get_property("hwdec-current", "unknown"))
-        return
-    end
-
-    local configured_vd = trim(mp.get_property("vd", "")):lower()
-    if configured_vd:find("libdav1d", 1, true) then
-        av1_pending = false
-        restore_av1_pause()
-        return
-    end
-
-    -- The decoder is already initialized with the configured path. Do not
-    -- issue a late video-reload here: a failed native AV1 decoder may not have
-    -- a reloadable video track yet. Normal mpv decoder ordering selects
-    -- libdav1d for software fallback when hardware was requested but is not
-    -- available. Explicit software profiles were selected above, before
-    -- decoder creation.
-    av1_pending = false
-    restore_av1_pause()
-end
-
 local function restore_jpeg2000_cuda_options()
     local saved = jpeg2000_saved_options
     if not saved then
@@ -2040,24 +1907,6 @@ local function detect_video_path(path)
             -- not presented while the asynchronous profile probe is being
             -- prepared.
             pause_for_probe()
-        end
-        return
-    end
-    if codec == "av1" and o.av1_dav1d then
-        -- Pause immediately so the first frame is never shown while the
-        -- decoder path is being selected. With an explicitly software hwdec
-        -- profile, select dav1d before mpv creates the decoder. This avoids
-        -- opening the native AV1 decoder first and trying to reload it after
-        -- a failed hardware initialization.
-        stream_cache[stream_cache_key(path)] = false
-        av1_pending = true
-        pause_for_av1_selection()
-        local hwdec = trim(mp.get_property("hwdec", "")):lower()
-        if hwdec == "no" or hwdec == "software" then
-            if not select_av1_dav1d() then
-                av1_pending = false
-                restore_av1_pause()
-            end
         end
         return
     end
@@ -2607,19 +2456,6 @@ mp.register_event("start-file", function()
     restore_probe_pause()
     restore_prores_vulkan_options()
     restore_jpeg2000_cuda_options()
-    restore_av1_dav1d_options()
-    restore_av1_pause()
-    av1_pending = false
-end)
-
-mp.register_event("file-loaded", function()
-    local ok, error_message = pcall(handle_av1_file_loaded)
-    if not ok then
-        msg.warn("av1-dav1d: selection failed: " .. tostring(error_message))
-        av1_pending = false
-        restore_av1_dav1d_options()
-        restore_av1_pause()
-    end
 end)
 
 mp.register_event("end-file", function()
@@ -2632,9 +2468,6 @@ mp.register_event("end-file", function()
     restore_probe_pause()
     restore_prores_vulkan_options()
     restore_jpeg2000_cuda_options()
-    restore_av1_dav1d_options()
-    restore_av1_pause()
-    av1_pending = false
 end)
 
 mp.register_event("shutdown", function()
@@ -2647,9 +2480,6 @@ mp.register_event("shutdown", function()
     restore_probe_pause()
     restore_prores_vulkan_options()
     restore_jpeg2000_cuda_options()
-    restore_av1_dav1d_options()
-    restore_av1_pause()
-    av1_pending = false
 end)
 
 -- mpv has not populated video-format yet at on_load. A short local ffprobe

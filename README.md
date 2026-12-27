@@ -14,7 +14,7 @@ A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
 - **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
-- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. When an AV1 stream has no active hardware decoder, the bundled Lua profile selects `libdav1d` automatically; hardware AV1 decoding remains selected when the GPU and driver provide it.
+- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. The mpv decoder priority patch puts `libdav1d` first for normal AV1 selection; mpv's hardware layer still uses native AV1 hardware decoding when the GPU and driver provide it.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
 Exact component versions and source commits are recorded in the release notes.
@@ -68,7 +68,7 @@ The portable package automatically loads `scripts/jpeg2000_autotune.lua`. Before
 
 Autotuning and codec-specific detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. The `d3d11va,nvdec` list still lets mpv select the CUDA-only JPEG 2000 hardware configuration automatically when the early guard is unavailable. `nvidia-smi.exe` is optional and is used for telemetry. During an uncached JPEG 2000 probe the GUI samples NVIDIA hardware once per second. When the core thread tests finish, the report closes and sampling stops; pressing F1 later can show the last report and resume sampling while it is visible. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
 
-For AV1, the same profile pauses before the first frame. With `hwdec=no` or `hwdec=software`, it selects `vd=libdav1d` before mpv creates the decoder, then releases the pause after `file-loaded`; no temporary native decoder is opened. When hardware decoding is requested, it keeps the active D3D11VA, NVDEC or other hardware path and lets mpv's normal decoder ordering fall back to `libdav1d` if the adapter cannot decode AV1. The active `vd` option is restored when the file ends.
+For AV1, the mpv decoder priority layer prefers `libdav1d` when the user has not explicitly selected a decoder. When hardware decoding is requested, mpv can use native `av1` underneath the selected decoder through D3D11VA or another hardware backend. With `hwdec=no`, `libdav1d` remains the software decoder. An explicit `--vd=av1` selection is preserved.
 
 #### ProRes Vulkan Video
 
@@ -190,7 +190,7 @@ player's power-profile management.
 
 ### VVdeC
 
-`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The optional mpv priority patch is `patches/mpv-0.42.0-libvvdec-priority.patch`. The exact VVdeC source revision used for the maintained build is recorded in [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). VVdeC's availability and thread behavior depend on the libraries and build flags used.
+`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The mpv priority patch `patches/mpv-0.42.0-libvvdec-priority.patch` prefers both `libvvdec` for VVC and `libdav1d` for AV1 when no decoder was explicitly selected. The exact VVdeC source revision used for the maintained build is recorded in [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). VVdeC's availability and thread behavior depend on the libraries and build flags used.
 
 ### AV2 / dav2d
 

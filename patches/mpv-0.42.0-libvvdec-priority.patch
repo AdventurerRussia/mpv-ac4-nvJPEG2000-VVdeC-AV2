@@ -1,8 +1,8 @@
 diff --git a/common/codecs.c b/common/codecs.c
-index 8101b50..844b861 100644
+index 8101b50..206e41e 100644
 --- a/common/codecs.c
 +++ b/common/codecs.c
-@@ -78,6 +78,13 @@ struct mp_decoder_list *mp_select_decoders(struct mp_log *log,
+@@ -78,6 +78,20 @@ struct mp_decoder_list *mp_select_decoders(struct mp_log *log,
          }
      }
      if (!stop) {
@@ -10,6 +10,13 @@ index 8101b50..844b861 100644
 +        if (codec && strcmp(codec, "vvc") == 0) {
 +            for (int n = 0; n < all->num_entries; n++) {
 +                if (strcmp(all->entries[n].decoder, "libvvdec") == 0)
++                    add_new(list, &all->entries[n], codec);
++            }
++        }
++        // Prefer libdav1d for AV1 software decoding when not explicitly specified
++        if (codec && strcmp(codec, "av1") == 0) {
++            for (int n = 0; n < all->num_entries; n++) {
++                if (strcmp(all->entries[n].decoder, "libdav1d") == 0)
 +                    add_new(list, &all->entries[n], codec);
 +            }
 +        }
