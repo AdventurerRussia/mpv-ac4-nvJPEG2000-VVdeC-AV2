@@ -10,7 +10,7 @@
 A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that combines a patched FFmpeg multimedia pipeline with four optional/custom decoding capabilities:
 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
-- **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts. Tested YUV 4:4:0 streams fall back to software decoding with nvJPEG2000 0.12.
+- **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
