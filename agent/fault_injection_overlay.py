@@ -41,13 +41,13 @@ def overlay(source: str, mutation: str = "None") -> str:
     source = replace_once(
         source,
         "    atomic_int system_memory_output;\n"
-        "    /* Shared zero-copy pinned output pool for packed XYZ12LE system-memory frames. */\n"
+        "    /* Shared zero-copy pinned output pool for system-memory frames. */\n"
         "    AVBufferRef *pinned_frame_pool_ref;\n} NVJPEG2KThreadState;",
         "    atomic_int system_memory_output;\n"
         "#ifdef NVJ2K_FAULT_INJECTION\n"
         "    atomic_int fi_packet_index;\n"
         "#endif\n"
-        "    /* Shared zero-copy pinned output pool for packed XYZ12LE system-memory frames. */\n"
+        "    /* Shared zero-copy pinned output pool for system-memory frames. */\n"
         "    AVBufferRef *pinned_frame_pool_ref;\n"
         "} NVJPEG2KThreadState;",
         "shared packet index",
@@ -428,6 +428,18 @@ static void nvjpeg2k_fi_log_thread(NVJPEG2KContext *ctx, const char *event)
             "R10 pre-fix unknown status mutation",
         )
     elif mutation == "R12":
+        source = replace_once(
+            source,
+            "            nvjpeg2kStatus_t st = ctx->fn.DecodeStateDestroy(ctx->decode_state);\n",
+            "            nvjpeg2kStatus_t st = ctx->fn.DecodeStateDestroy(ctx->decode_state);\n"
+            "#ifdef NVJ2K_FAULT_INJECTION\n"
+            "            if (nvjpeg2k_fi_should_fire(ctx, \"free_status\", ctx->fi_frame, NULL)) {\n"
+            "                av_log(NULL, AV_LOG_WARNING, \"NVJ2K_FI: free_status decode_state\\n\");\n"
+            "                st = NVJPEG2K_STATUS_ALLOCATOR_FAILURE;\n"
+            "            }\n"
+            "#endif\n",
+            "R12 allocator destruction failure injection",
+        )
         source = replace_once(
             source,
             "        cr = ctx->fn.MemFree ?\n"

@@ -318,6 +318,14 @@ int main(void)
     } else {
         printf("  [SKIP] AVX2 unavailable at runtime\n");
     }
+    if (host_flags & AV_CPU_FLAG_AVX512) {
+        assert(nvjpeg2k_pack_simd_mode(AV_CPU_FLAG_AVX512) == 3);
+        test_plane_mode(AV_CPU_FLAG_AVX512, "AVX512");
+        test_xyz_mode(AV_CPU_FLAG_AVX512, "AVX512 (XYZ uses AVX2-compatible path)");
+        tested++;
+    } else {
+        printf("  [SKIP] AVX512 unavailable at runtime\n");
+    }
 #endif
 
     printf("\n=== Summary: scalar plus %d SIMD mode(s) passed, 0 failed ===\n",

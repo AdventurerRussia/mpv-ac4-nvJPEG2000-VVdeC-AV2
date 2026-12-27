@@ -126,7 +126,7 @@ typedef struct NVJPEG2KThreadState {
     /* Once CUDA frame output allocation fails, keep frame threads on
      * system-memory output until a decoder flush allows another attempt. */
     atomic_int system_memory_output;
-    /* Shared zero-copy pinned output pool for packed XYZ12LE system-memory frames. */
+    /* Shared zero-copy pinned output pool for system-memory frames. */
     AVBufferRef *pinned_frame_pool_ref;
 } NVJPEG2KThreadState;
 
@@ -176,6 +176,7 @@ typedef struct NVJPEG2KContext {
     uint64_t              dtoh_bytes;
     uint64_t              pack_calls;
     uint64_t              pack_bytes;
+    uint64_t              sysmem_zc_planar_frames;
 
     nvjpeg2kHandle_t      handle;
     nvjpeg2kDecodeState_t decode_state;
@@ -823,6 +824,70 @@ static AVBufferRef *nvjpeg2k_pinned_frame_alloc(NVJPEG2KContext *ctx, size_t siz
 
     *out_ptr = ptr;
     return buf_ref;
+}
+
+/* Prepare an AVFrame whose individual planar buffers are supplied by the
+ * decoder's reusable CUDA pinned-frame pool.  The CUDA decode still targets
+ * ctx->dev_buf[]; the caller enqueues DtoH directly into these planes after
+ * decode completion.  Returning 0 means that the caller should use the
+ * ordinary FFmpeg allocation plus host staging path. */
+static int nvjpeg2k_prepare_pinned_planar_frame(
+    AVCodecContext *avctx, NVJPEG2KContext *ctx, AVFrame *frame,
+    enum AVPixelFormat pix_fmt, const int *plane_map, uint32_t ncomp,
+    const nvjpeg2kImageComponentInfo_t comp[])
+{
+    AVBufferRef *buf = NULL;
+    size_t offsets[MAX_COMPONENTS] = { 0 };
+    size_t total_size = 0;
+    void *base_ptr = NULL;
+    uint8_t *base = NULL;
+
+    av_frame_unref(frame);
+    for (uint32_t c = 0; c < ncomp; c++) {
+        int plane = plane_map[c];
+        size_t rows = comp[c].component_height;
+        size_t pitch = ctx->dev_pitch[c];
+        size_t bytes;
+
+        if (plane < 0 || plane >= AV_NUM_DATA_POINTERS || !pitch || !rows ||
+            pitch > SIZE_MAX / rows)
+            goto fail;
+        bytes = pitch * rows;
+        if (bytes > SIZE_MAX - AV_INPUT_BUFFER_PADDING_SIZE ||
+            total_size > SIZE_MAX - (bytes + AV_INPUT_BUFFER_PADDING_SIZE))
+            goto fail;
+        offsets[c] = total_size;
+        total_size += bytes + AV_INPUT_BUFFER_PADDING_SIZE;
+    }
+    if (total_size > (size_t)INT_MAX)
+        goto fail;
+    buf = nvjpeg2k_pinned_frame_alloc(ctx, total_size, &base_ptr);
+    if (!buf || !base_ptr)
+        goto fail;
+    base = base_ptr;
+    for (uint32_t c = 0; c < ncomp; c++) {
+        int plane = plane_map[c];
+        frame->data[plane] = base + offsets[c];
+        frame->linesize[plane] = (int)ctx->dev_pitch[c];
+    }
+    /* A single owner is sufficient because all planes point into this
+     * contiguous allocation.  Keeping the other buf[] entries empty avoids
+     * per-plane AVBufferRef traffic on every decoded frame. */
+    frame->buf[0] = buf;
+    buf = NULL;
+
+    frame->width = (int)comp[0].component_width;
+    frame->height = (int)comp[0].component_height;
+    frame->format = pix_fmt;
+    frame->extended_data = frame->data;
+    if (ff_decode_frame_props(avctx, frame) < 0)
+        goto fail;
+    return 1;
+
+fail:
+    av_frame_unref(frame);
+    av_buffer_unref(&buf);
+    return 0;
 }
 
 static void nvjpeg2k_thread_state_free(void *opaque, uint8_t *data)
@@ -3194,6 +3259,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     int ret = 0, switched = -1, fallback = 0, sticky = 0, have_meta = 0;
     int use_hw = 0, decode_pending = 0, decode_interval_open = 0;
     int sysmem_gpu_xyz12 = 0, sysmem_zc_xyz12 = 0;
+    int sysmem_zc_planar = 0;
     AVBufferRef *zc_buf_ref = NULL;
     void *zc_host_ptr = NULL;
     size_t zc_total = 0;
@@ -3627,6 +3693,49 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                     goto done;
             }
         }
+    } else if (!use_hw && sample_shift == 0 && pix_fmt != AV_PIX_FMT_XYZ12LE &&
+               pix_fmt != AV_PIX_FMT_YA8 && pix_fmt != AV_PIX_FMT_YA16LE &&
+               output_desc && output_desc->nb_components == ncomp &&
+               !(output_desc->flags & (AV_PIX_FMT_FLAG_PAL |
+                                       AV_PIX_FMT_FLAG_BITSTREAM |
+                                       AV_PIX_FMT_FLAG_HWACCEL |
+                                       AV_PIX_FMT_FLAG_BE))) {
+        int planar = 1;
+        for (uint32_t c = 0; c < ncomp; c++) {
+            int plane = plane_map[c];
+            if (plane < 0 || plane >= output_desc->nb_components ||
+                output_desc->comp[plane].step != bpp) {
+                planar = 0;
+                break;
+            }
+            for (uint32_t p = 0; p < c; p++) {
+                if (plane_map[p] == plane) {
+                    planar = 0;
+                    break;
+                }
+            }
+            if (!planar)
+                break;
+        }
+        if (planar) {
+            /* Keep device decode buffers, but defer host-frame allocation to
+             * after Decode().  The pinned AVFrame path is attempted there;
+             * allocation failure falls back to the existing staging path. */
+            ret = free_sysmem_packed(ctx);
+            if (ret < 0)
+                goto done;
+            ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 0);
+            if (ret < 0)
+                goto done;
+            sysmem_zc_planar = 1;
+        } else {
+            ret = free_sysmem_packed(ctx);
+            if (ret < 0)
+                goto done;
+            ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
+            if (ret < 0)
+                goto done;
+        }
     } else {
         ret = free_sysmem_packed(ctx);
         if (ret < 0)
@@ -3717,7 +3826,21 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     /* Overlap CPU system-memory frame allocation with asynchronous GPU decode.
      * On !use_hw && !sysmem_zc_xyz12, nvjpeg2kDecode writes into ctx->dev_buf[],
      * so frame->data[] is untouched until after stream synchronization. */
-    if (!use_hw && !sysmem_zc_xyz12) {
+    if (!use_hw && !sysmem_zc_xyz12 && sysmem_zc_planar) {
+        if (!nvjpeg2k_prepare_pinned_planar_frame(avctx, ctx, frame, pix_fmt,
+                                                  plane_map, ncomp, comp_info)) {
+            /* Pinned output is an optimization.  If the pool cannot supply
+             * all planes, retain the device decode and use the established
+             * pageable AVFrame plus pinned staging fallback. */
+            sysmem_zc_planar = 0;
+            ret = ensure_buffers(avctx, ctx, comp_info, ncomp, bpp, 1);
+            if (ret < 0)
+                goto done;
+        } else {
+            ctx->sysmem_zc_planar_frames++;
+        }
+    }
+    if (!use_hw && !sysmem_zc_xyz12 && !sysmem_zc_planar) {
         ret = ff_get_buffer(avctx, frame, 0);
         if (ret < 0)
             goto done;
@@ -3831,7 +3954,58 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
     }
 
     if (!use_hw) {
-        if (sysmem_gpu_xyz12) {
+        if (sysmem_zc_planar) {
+            cr = CUDA_SUCCESS;
+            for (uint32_t c = 0; c < ncomp; c++) {
+                size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
+                int plane = plane_map[c];
+                cr = ctx->fn.MemcpyDtoHAsync(frame->data[plane], ctx->dev_buf[c],
+                                             total, ctx->cuda_stream);
+                if (cr != CUDA_SUCCESS)
+                    break;
+                ctx->dtoh_calls++;
+                ctx->dtoh_bytes += total;
+            }
+            if (cr == CUDA_SUCCESS) {
+                if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
+                    ctx->fn.EventSynchronize) {
+                    cr = ctx->fn.EventRecord(ctx->sync_event, ctx->cuda_stream);
+                    if (cr == CUDA_SUCCESS)
+                        cr = ctx->fn.EventSynchronize(ctx->sync_event);
+                } else if (ctx->cuda_stream && ctx->fn.StreamSynchronize) {
+                    cr = ctx->fn.StreamSynchronize(ctx->cuda_stream);
+                } else {
+                    cr = ctx->fn.CtxSynchronize();
+                }
+            }
+            if (cr != CUDA_SUCCESS) {
+                av_log(avctx, AV_LOG_ERROR,
+                       "nvjpeg2k: direct pinned planar DtoH failed (%d)\n", (int)cr);
+                NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
+                if (tstate && tstate->pinned_frame_pool_ref) {
+                    NVJPEG2KPinnedFramePool *pool =
+                        (NVJPEG2KPinnedFramePool *)tstate->pinned_frame_pool_ref->data;
+                    ff_mutex_lock(&pool->mutex);
+                    pool->retain_on_error = 1;
+                    ff_mutex_unlock(&pool->mutex);
+                }
+                nvjpeg2k_thread_state_mark_cuda_unusable(ctx);
+                ret = AVERROR_EXTERNAL;
+                goto done;
+            }
+            if (sysmem_single_sync) {
+                decode_pending = 0;
+                av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+                decode_interval_open = 0;
+            }
+            for (uint32_t c = 0; c < ncomp; c++) {
+                int plane = plane_map[c];
+                size_t total = ctx->dev_pitch[c] * comp_info[c].component_height;
+                memset(frame->data[plane] + total, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+            }
+            set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
+            ret = 0;
+        } else if (sysmem_gpu_xyz12) {
             size_t total = ctx->sysmem_packed_pitch * comp_info[0].component_height;
             void *dst_host = sysmem_zc_xyz12 ? frame->data[0] : ctx->sysmem_packed_host;
             NVJPEG2KThreadState *tstate = nvjpeg2k_thread_state(ctx);
@@ -3918,7 +4092,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
             ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
                              comp_info, bpp, col, jp2_cs);
         }
-        if (ret >= 0) {
+        if (ret >= 0 && !sysmem_zc_planar) {
             ctx->pack_calls++;
             for (uint32_t c = 0; c < ncomp; c++)
                 ctx->pack_bytes += (uint64_t)comp_info[c].component_width *
@@ -4052,13 +4226,14 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
     int retain_cuda_dlls = 0;
     int close_ret = 0;
 
-    if (ctx->dtoh_calls || ctx->pack_calls)
+    if (ctx->dtoh_calls || ctx->pack_calls || ctx->sysmem_zc_planar_frames)
         av_log(avctx, AV_LOG_INFO,
                "nvjpeg2k: transfer counters: DtoH calls=%" PRIu64
                " bytes=%" PRIu64 ", CPU pack calls=%" PRIu64
-               " bytes=%" PRIu64 "\n",
+               " bytes=%" PRIu64 ", pinned planar frames=%" PRIu64 "\n",
                ctx->dtoh_calls, ctx->dtoh_bytes,
-               ctx->pack_calls, ctx->pack_bytes);
+               ctx->pack_calls, ctx->pack_bytes,
+               ctx->sysmem_zc_planar_frames);
 
     avcodec_free_context(&ctx->sw);
     av_buffer_unref(&ctx->hw_frames_ref);
@@ -4106,32 +4281,47 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
             ctx->fn.ModuleUnload(ctx->ya_pack_module);
         if (ctx->sync_event && ctx->fn.EventDestroy) {
             CUresult cr = ctx->fn.EventDestroy(ctx->sync_event);
-            if (cr != CUDA_SUCCESS)
+            if (cr != CUDA_SUCCESS) {
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: cuEventDestroy failed (%d)\n", (int)cr);
+                close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                retain_cuda_dlls = 1;
+            }
             ctx->sync_event = NULL;
         }
         if (ctx->cuda_stream && ctx->fn.StreamDestroyCU) {
             CUresult cr = ctx->fn.StreamDestroyCU(ctx->cuda_stream);
-            if (cr != CUDA_SUCCESS)
+            if (cr != CUDA_SUCCESS) {
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: cuStreamDestroy failed (%d)\n", (int)cr);
+                close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                retain_cuda_dlls = 1;
+            }
             ctx->cuda_stream = NULL;
         }
         if (ctx->jpeg_stream && ctx->fn.StreamDestroy) {
             nvjpeg2kStatus_t st = ctx->fn.StreamDestroy(ctx->jpeg_stream);
-            if (st != NVJPEG2K_STATUS_SUCCESS)
+            if (st != NVJPEG2K_STATUS_SUCCESS) {
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: StreamDestroy failed (%d)\n", (int)st);
+                close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                retain_cuda_dlls = 1;
+            }
             ctx->jpeg_stream = NULL;
         }
         if (ctx->decode_state && ctx->fn.DecodeStateDestroy) {
             nvjpeg2kStatus_t st = ctx->fn.DecodeStateDestroy(ctx->decode_state);
-            if (st != NVJPEG2K_STATUS_SUCCESS)
+            if (st != NVJPEG2K_STATUS_SUCCESS) {
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: DecodeStateDestroy failed (%d)\n", (int)st);
+                close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                retain_cuda_dlls = 1;
+            }
             ctx->decode_state = NULL;
         }
         if (ctx->handle && ctx->fn.Destroy) {
             nvjpeg2kStatus_t st = ctx->fn.Destroy(ctx->handle);
-            if (st != NVJPEG2K_STATUS_SUCCESS)
+            if (st != NVJPEG2K_STATUS_SUCCESS) {
                 av_log(avctx, AV_LOG_WARNING, "nvjpeg2k: nvjpeg2kDestroy failed (%d)\n", (int)st);
+                close_ret = close_ret < 0 ? close_ret : AVERROR_EXTERNAL;
+                retain_cuda_dlls = 1;
+            }
             ctx->handle = NULL;
         }
         {

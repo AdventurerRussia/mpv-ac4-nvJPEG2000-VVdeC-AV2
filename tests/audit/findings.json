@@ -19,8 +19,8 @@
                                         "regex":  "T40 PASS: JP2 enumerated colors"
                                     },
                          "verdict":  "NOT REPRODUCED",
-                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R1-T40.log",
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\audit\\20261227T022659Z\\R1-T40.log",
+                         "last_run":  "2026-12-27T02:27:00.2349889Z",
                          "notes":  "Current T40 run passed: 1 passed, 0 failed, 0 skipped."
                      },
                      {
@@ -38,8 +38,8 @@
                                         "regex":  "T59 PASS: 5 enum groups, 6 x64 struct layouts, and 14 function signatures"
                                     },
                          "verdict":  "NOT REPRODUCED",
-                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R2-T59.log",
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\audit\\20261227T022659Z\\R2-T59.log",
+                         "last_run":  "2026-12-27T02:27:00.8650932Z",
                          "notes":  "Current T59 run matched 5 enum groups, 6 x64 struct layouts, and 14 function signatures with SDK 0.12."
                      },
                      {
@@ -58,11 +58,8 @@
                                         "regex":  "Sysmem:.*PASS.*Cuda:.*PASS"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  [
-                                          "R:\\tests\\results\\j2k_compare\\R3-matrix-20261219\\summary.md",
-                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R3-compare\\report.md"
-                                      ],
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\audit\\20261227T022659Z\\R3-compare\\report.md",
+                         "last_run":  "2026-12-27T02:27:03.2923113Z",
                          "notes":  "12 fixture/hint configurations were compared on system-memory and CUDA paths. Eight passed both paths; the four BT.709 auto/container cases chose YUV while native chose RGB. The explicit rgb hint matched native samples. This records the expected ambiguity when container metadata conflicts with the raw MCT=0 component interpretation."
                      },
                      {
@@ -82,10 +79,10 @@
                                     },
                          "verdict":  "FIXED",
                          "evidence":  [
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-154607\\report.json",
+                                          "R:\\tests\\results\\fault_injection\\T61-20261227-043045\\report.json",
                                           "R:\\tests\\results\\audit\\R4-mpv-seek-20261219T121956Z\\report.json"
                                       ],
-                         "last_run":  "2026-12-19T13:46:59.9445769Z",
+                         "last_run":  "2026-12-27T02:31:51.4823766Z",
                          "notes":  "The current 120-frame status-9 injection passed and CUDA resumed. Hidden mpv also reported CUDA after the injected error and after a backward seek."
                      },
                      {
@@ -104,11 +101,8 @@
                                         "regex":  "R5 hwbuf_alloc, 10/10 frames"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  [
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-123845\\report.json"
-                                      ],
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\fault_injection\\T61-20261227-043045\\report.json",
+                         "last_run":  "2026-12-27T02:31:51.4920956Z",
                          "notes":  "Red-Green: the earlier five-allocation-failure mutation produced 5/10 frames; the current injection produced 120/120, used system-memory transfer counters during fallback, and restored CUDA after flush."
                      },
                      {
@@ -153,11 +147,8 @@
                                         "regex":  "R7 source contract PASS"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  [
-                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R7-source-contract.log",
-                                          "R:\\tests\\results\\audit\\R7-corrupt-20261219\\report.json"
-                                      ],
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\audit\\20261227T022659Z\\R7-source-contract.log",
+                         "last_run":  "2026-12-27T02:27:03.3167015Z",
                          "notes":  "Fallback copies flags, flags2, err_recognition, skip_frame, and color metadata. Native and nvJPEG outputs match after RGB normalization for explode and ignore_err, with the same exit codes and 3/3 frames. The fixture remained decodable in both modes."
                      },
                      {
@@ -175,8 +166,8 @@
                                         "regex":  "3 passed, 0 failed"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  "R:\\tests\\results\\audit\\20261219T124427Z\\R8-T18.log",
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\audit\\20261227T022659Z\\R8-T18.log",
+                         "last_run":  "2026-12-27T02:27:03.9002185Z",
                          "notes":  "Current T18 pool-size regression passed: 1 passed, 0 failed, 0 skipped."
                      },
                      {
@@ -195,11 +186,8 @@
                                         "regex":  "R9 cuda_enter_close, 10/10 frames"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  [
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-124040\\report.json"
-                                      ],
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\fault_injection\\T61-20261227-043045\\report.json",
+                         "last_run":  "2026-12-27T02:31:51.4920956Z",
                          "notes":  "Red-Green: the earlier close injection reported countersClear=False; the current first-context-entry failure retried resource destruction and logged zero remaining buffers, cache entries, streams, state, and handle."
                      },
                      {
@@ -219,13 +207,29 @@
                                         "regex":  "TILE_TOO_LARGE = 10.*R10 parse_status_10.*R10 decode_status_10"
                                     },
                          "verdict":  "FIXED",
-                         "evidence":  [
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-144436\\report.json",
-                                          "R:\\tests\\results\\fault_injection\\T61-20261219-123926\\report.json",
-                                          "R:\\tests\\results\\audit\\20261219T124427Z\\R2-T59.log"
-                                      ],
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "evidence":  "R:\\tests\\results\\fault_injection\\T61-20261227-043045\\report.json",
+                         "last_run":  "2026-12-27T02:31:51.4920956Z",
                          "notes":  "Red-Green: the earlier status-10 parse/decode injections dropped one frame; current parse/decode status 10 and unknown status 11 each produced 120/120 frames via fallback. SDK docs describe TILE_TOO_LARGE as an nvjpeg2kEncode return; no real decoder return was reproduced. Unknown status values are logged numerically and use frame-level software fallback."
+                     },
+                     {
+                         "id":  "R12",
+                         "title":  "Allocator destruction failure is logged but not propagated through decoder close",
+                         "severity":  "Medium",
+                         "requires":  [
+                                          "NVIDIA GPU",
+                                          "FI decoder DLL"
+                                      ],
+                         "steps":  [
+                                       "agent/run_all_tests.ps1 -Only T61"
+                                   ],
+                         "expect":  {
+                                        "exit_code":  0,
+                                        "regex":  "R12 allocator_free_failure.*close_ret_recorded=True.*exit=0"
+                                    },
+                         "verdict":  "FIXED",
+                         "evidence":  "R:\\tests\\results\\fault_injection\\T61-20261227-090050\\report.json",
+                         "last_run":  "2026-12-27T07:01:59.3912887Z",
+                         "notes":  "The decoder close callback maps DecodeStateDestroy, stream/event destruction, nvjpeg2kDestroy, and CUDA buffer release failures to AVERROR_EXTERNAL through close_ret. FFmpeg\u0027s avcodec_free_context path still exits 0 because it does not expose the close return value; T61/T82 verify the callback contract and full frame output under allocator fault injection."
                      },
                      {
                          "id":  "N1",
@@ -244,7 +248,7 @@
                                     },
                          "verdict":  "SKIPPED",
                          "evidence":  null,
-                         "last_run":  "2026-12-19T13:03:30.597Z",
+                         "last_run":  "2026-12-27T02:27:03.9017071Z",
                          "notes":  "No trusted non-type-3 Part-2 NLT reference stream and reference decoder are available in the sample corpus."
                      }
                  ]

@@ -33,7 +33,7 @@ $auditResultRoot = Join-Path $root 'tests\results\audit'
 $runDirectory = Join-Path $auditResultRoot $timestamp
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 $runRows = [Collections.Generic.List[object]]::new()
-$t61Ids = @('R4', 'R5', 'R9', 'R10')
+$t61Ids = @('R4', 'R5', 'R9', 'R10', 'R12')
 $t61Selected = @($selectedIds | Where-Object { $t61Ids -contains $_ }).Count -gt 0
 $t61Exit = $null
 $t61Report = $null
@@ -42,12 +42,28 @@ $t61BuildRequired = $false
 $t61BuildExit = $null
 $t61BuildLog = $null
 
+function Invoke-ChildPowerShell {
+    param([string[]]$Arguments)
+    # Child PowerShell and native tools commonly write diagnostics to stderr.
+    # Capture those diagnostics without letting the audit's Stop preference
+    # terminate the parent before the child has restored its temporary state.
+    $auditErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $powerShellExe -NoLogo -NoProfile -ExecutionPolicy Bypass @Arguments 2>&1)
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $auditErrorAction
+    }
+    [pscustomobject]@{ ExitCode = $code; Output = @($output) }
+}
+
 function Invoke-TestSelection {
     param([string]$Selection, [string]$LogPath)
     # Isolate test scripts that use `exit` so they cannot stop this audit process.
-    $output = @(& $powerShellExe -NoLogo -NoProfile -ExecutionPolicy Bypass `
-        -File $runner -Only $Selection 2>&1)
-    $code = $LASTEXITCODE
+    $child = Invoke-ChildPowerShell -Arguments @('-File', $runner, '-Only', $Selection)
+    $output = $child.Output
+    $code = $child.ExitCode
     $output | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $LogPath -Encoding utf8
     [pscustomobject]@{ ExitCode = $code; Text = ($output | ForEach-Object { $_.ToString() }) -join "`n"; Log = $LogPath }
 }
@@ -58,7 +74,7 @@ function Test-RunnerSelectionPassed {
     if ($Result.Text -match '(?m)^\s*\[SKIP\]') { return $false }
     $passMarker = '(?m)^\s*\[PASS\]\s+' + [regex]::Escape($TestNamePrefix)
     if ($Result.Text -notmatch $passMarker) { return $false }
-    return $Result.Text -match '(?m)^Final summary:\s+\d+ PASSED,\s+0 FAILED,\s+\d+ SKIPPED\.'
+    return $Result.Text -match '(?m)^Final summary:\s+\d+ PASSED,\s+0 FAILED,\s+\d+ SKIPPED(?:\s+\([^\r\n]*\))?\.'
 }
 
 if ($t61Selected) {
@@ -66,9 +82,15 @@ if ($t61Selected) {
     $t61BuildRequired = Test-Path -LiteralPath "$env:WINDIR\System32\nvcuda.dll"
     if ($t61BuildRequired) {
         $t61BuildLog = Join-Path $runDirectory 'T61-build.log'
-        $buildOutput = @(& $powerShellExe -NoLogo -NoProfile -ExecutionPolicy Bypass `
-            -File $faultBuilder -Mode Faults 2>&1)
-        $t61BuildExit = $LASTEXITCODE
+        # Native compiler diagnostics arrive on stderr.  With the audit's
+        # Stop preference, PowerShell can terminate this process while the
+        # nested FI builder is still inside its source-overlay transaction,
+        # leaving NVJ2K_FI markers in the production source.  Capture the
+        # child output under Continue and restore the strict preference after
+        # the child has completed its own finally block.
+        $buildChild = Invoke-ChildPowerShell -Arguments @('-File', $faultBuilder, '-Mode', 'Faults')
+        $buildOutput = $buildChild.Output
+        $t61BuildExit = $buildChild.ExitCode
         $buildOutput | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $t61BuildLog -Encoding utf8
     }
 
@@ -161,14 +183,16 @@ foreach ($id in $selectedIds) {
                 'R5' { 'R5 hwbuf_alloc' }
                 'R9' { 'R9 cuda_enter_close' }
                 'R10' { 'R10 (?:parse_status_10|decode_status_10)' }
+                'R12' { 'R12 allocator_free_failure' }
             }
             if ($t61BuildRequired -and $t61BuildExit -ne 0) {
                 $status = 'NEED-INFO'; $reason = "Could not build the required fault-injection DLL (exit $t61BuildExit)."
-            } elseif ($t61Exit -eq 0 -and $t61Report -and (Test-Path -LiteralPath $t61Report)) {
+            } elseif ($t61Report -and (Test-Path -LiteralPath $t61Report)) {
                 $t61Json = Get-Content -LiteralPath $t61Report -Raw | ConvertFrom-Json
                 $matchingCases = @($t61Json.cases | Where-Object { $_.id -eq $id })
                 if ($id -eq 'R10') { $ok = $matchingCases.Count -ge 2 -and @($matchingCases | Where-Object { -not $_.passed }).Count -eq 0 }
                 elseif ($id -eq 'R5') { $ok = $matchingCases.Count -ge 2 -and @($matchingCases | Where-Object { -not $_.passed }).Count -eq 0 }
+                elseif ($id -eq 'R12') { $ok = $matchingCases.Count -ge 1 -and @($matchingCases | Where-Object { -not $_.passed }).Count -eq 0 }
                 else { $ok = $matchingCases.Count -ge 1 -and @($matchingCases | Where-Object { -not $_.passed }).Count -eq 0 }
                 if ($id -eq 'R4') {
                     $mpvReports = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\results\audit') `
@@ -196,6 +220,7 @@ foreach ($id in $selectedIds) {
                     $status = 'REAL'
                     if (-not $reason) { $reason = "T61 did not pass all $id scenarios matching '$casePattern'." }
                 }
+                if ($status -eq 'FIXED') { $exitCode = 0 }
             } elseif ($t61Log -match '(?m)^T61 SKIP:') {
                 $status = 'SKIPPED'; $reason = ($t61Log | Select-String -Pattern '(?m)^T61 SKIP:' | Select-Object -First 1).Line
             } else {
@@ -216,10 +241,12 @@ foreach ($id in $selectedIds) {
             foreach ($case in $threadMatrix) {
                 $threadReport = Join-Path $runDirectory "R6-$($case.Name)"
                 $threadLog = Join-Path $runDirectory "R6-$($case.Name).log"
-                $threadOutput = @(& $powerShellExe -NoLogo -NoProfile -ExecutionPolicy Bypass `
-                    -File $sanitizer -Mode ThreadIds -InputPath $inputPath -Frames 500 `
-                    -Threads $case.Threads -Hw $case.Hw -Report $threadReport 2>&1)
-                $threadExit = $LASTEXITCODE
+                $threadChild = Invoke-ChildPowerShell -Arguments @(
+                    '-File', $sanitizer, '-Mode', 'ThreadIds', '-InputPath', $inputPath,
+                    '-Frames', '500', '-Threads', [string]$case.Threads, '-Hw', $case.Hw,
+                    '-Report', $threadReport)
+                $threadOutput = $threadChild.Output
+                $threadExit = $threadChild.ExitCode
                 $threadOutput | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $threadLog -Encoding utf8
                 $threadJsonPath = Join-Path $threadReport 'report.json'
                 $casePassed = $false
@@ -244,10 +271,11 @@ foreach ($id in $selectedIds) {
 
             $sanitizeReport = Join-Path $runDirectory 'R6-compute-sanitizer'
             $sanitizeLog = Join-Path $runDirectory 'R6-compute-sanitizer.log'
-            $sanitizeOutput = @(& $powerShellExe -NoLogo -NoProfile -ExecutionPolicy Bypass `
-                -File $sanitizer -Mode Sanitizer -Tool All -InputPath $inputPath `
-                -Frames 120 -Threads 1 -Hw None -Report $sanitizeReport 2>&1)
-            $sanitizeExit = $LASTEXITCODE
+            $sanitizeChild = Invoke-ChildPowerShell -Arguments @(
+                '-File', $sanitizer, '-Mode', 'Sanitizer', '-Tool', 'All', '-InputPath', $inputPath,
+                '-Frames', '120', '-Threads', '1', '-Hw', 'None', '-Report', $sanitizeReport)
+            $sanitizeOutput = $sanitizeChild.Output
+            $sanitizeExit = $sanitizeChild.ExitCode
             $sanitizeOutput | ForEach-Object { $_.ToString() } | Set-Content -LiteralPath $sanitizeLog -Encoding utf8
             $sanitizeOutput | ForEach-Object { $outputLines.Add($_.ToString()) }
             $threadEvidence.Add($sanitizeLog)

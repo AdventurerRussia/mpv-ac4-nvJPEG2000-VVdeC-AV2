@@ -23,9 +23,11 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define NVJPEG2K_PACK_TARGET_SSE2 __attribute__((target("sse2")))
 #define NVJPEG2K_PACK_TARGET_AVX2 __attribute__((target("avx2")))
+#define NVJPEG2K_PACK_TARGET_AVX512 __attribute__((target("avx512f,avx512bw,avx512vl")))
 #else
 #define NVJPEG2K_PACK_TARGET_SSE2
 #define NVJPEG2K_PACK_TARGET_AVX2
+#define NVJPEG2K_PACK_TARGET_AVX512
 #endif
 #endif
 
@@ -158,6 +160,55 @@ nvjpeg2k_pack_u16_avx2(uint16_t *dst, const uint16_t *src, uint32_t width,
         dst[x] = nvjpeg2k_pack_shift_sample(src[x], mask, shift);
 }
 
+static NVJPEG2K_PACK_TARGET_AVX512 void
+nvjpeg2k_pack_u8_avx512(uint8_t *dst, const uint8_t *src, uint32_t width,
+                       uint32_t mask, int shift)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i maskv = _mm512_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 64 <= width; x += 64) {
+        __m512i bytes = _mm512_loadu_si512((const void *)(src + x));
+        __m512i lo = _mm512_unpacklo_epi8(bytes, zero);
+        __m512i hi = _mm512_unpackhi_epi8(bytes, zero);
+        lo = _mm512_and_si512(lo, maskv);
+        hi = _mm512_and_si512(hi, maskv);
+        if (shift > 0) {
+            lo = _mm512_slli_epi16(lo, shift);
+            hi = _mm512_slli_epi16(hi, shift);
+        } else if (shift < 0) {
+            lo = _mm512_srli_epi16(lo, -shift);
+            hi = _mm512_srli_epi16(hi, -shift);
+        }
+        _mm512_storeu_si512((void *)(dst + x), _mm512_packus_epi16(lo, hi));
+    }
+
+    for (; x < width; x++)
+        dst[x] = (uint8_t)nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
+static NVJPEG2K_PACK_TARGET_AVX512 void
+nvjpeg2k_pack_u16_avx512(uint16_t *dst, const uint16_t *src, uint32_t width,
+                        uint32_t mask, int shift)
+{
+    const __m512i maskv = _mm512_set1_epi16((short)mask);
+    uint32_t x = 0;
+
+    for (; x + 32 <= width; x += 32) {
+        __m512i value = _mm512_loadu_si512((const void *)(src + x));
+        value = _mm512_and_si512(value, maskv);
+        if (shift > 0)
+            value = _mm512_slli_epi16(value, shift);
+        else if (shift < 0)
+            value = _mm512_srli_epi16(value, -shift);
+        _mm512_storeu_si512((void *)(dst + x), value);
+    }
+
+    for (; x < width; x++)
+        dst[x] = nvjpeg2k_pack_shift_sample(src[x], mask, shift);
+}
+
 /*
  * SSE2 has no byte shuffle.  It still vectorizes the mask/shift stage and
  * leaves only the RGB interleave scalar.  AVX2 uses pshufb for the complete
@@ -226,6 +277,12 @@ static inline int nvjpeg2k_pack_simd_mode(int cpu_flags)
 {
 #if defined(NVJPEG2K_PACK_X86_SIMD)
 #if !defined(NVJPEG2K_PACK_FORCE_SCALAR)
+    /* AVX-512 is available as an explicit experiment mode.  The normal
+     * av_get_cpu_flags() mask also contains AVX2; keeping AVX2 as the default
+     * avoids the frequency drop observed on CPUs where a full decode is not
+     * packing-bound. */
+    if ((cpu_flags & AV_CPU_FLAG_AVX512) && !(cpu_flags & AV_CPU_FLAG_AVX2))
+        return 3;
     if (cpu_flags & AV_CPU_FLAG_AVX2)
         return 2;
     if (cpu_flags & AV_CPU_FLAG_SSE2)
@@ -283,7 +340,9 @@ static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
 
 #if defined(NVJPEG2K_PACK_X86_SIMD)
         if (bpp == 1 && dst_b == 1) {
-            if (simd == 2)
+            if (simd == 3)
+                nvjpeg2k_pack_u8_avx512(d, s, width, mask, shift);
+            else if (simd == 2)
                 nvjpeg2k_pack_u8_avx2(d, s, width, mask, shift);
             else if (simd == 1)
                 nvjpeg2k_pack_u8_sse2(d, s, width, mask, shift);
@@ -293,7 +352,10 @@ static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
             continue;
         }
         if (bpp == 2 && dst_b == 2) {
-            if (simd == 2)
+            if (simd == 3)
+                nvjpeg2k_pack_u16_avx512((uint16_t *)d, (const uint16_t *)s,
+                                         width, mask, shift);
+            else if (simd == 2)
                 nvjpeg2k_pack_u16_avx2((uint16_t *)d, (const uint16_t *)s,
                                        width, mask, shift);
             else if (simd == 1)
@@ -353,7 +415,7 @@ static inline int nvjpeg2k_pack_xyz12le(uint8_t *dst, int dst_stride,
         uint32_t x = 0;
 
 #if defined(NVJPEG2K_PACK_X86_SIMD)
-        if (simd == 2) {
+        if (simd >= 2) {
             for (; x + 4 <= width; x += 4)
                 nvjpeg2k_pack_xyz4_avx2(d + 3 * x, r + x, g + x, b + x);
         } else if (simd == 1) {
@@ -459,6 +521,38 @@ nvjpeg2k_copy_row_nt_avx2(uint8_t *dst, const uint8_t *src, size_t nbytes)
     if (off < nbytes)
         memcpy(dst + off, src + off, nbytes - off);
 }
+
+static NVJPEG2K_PACK_TARGET_AVX512 void
+nvjpeg2k_copy_row_nt_avx512(uint8_t *dst, const uint8_t *src, size_t nbytes)
+{
+    size_t off = 0;
+    size_t align_mis = (uintptr_t)dst & 63u;
+
+    if (align_mis) {
+        size_t head = 64u - align_mis;
+        if (head > nbytes)
+            head = nbytes;
+        memcpy(dst, src, head);
+        off = head;
+    }
+
+    for (; off + 256u <= nbytes; off += 256u) {
+        __m512i v0 = _mm512_loadu_si512((const void *)(src + off));
+        __m512i v1 = _mm512_loadu_si512((const void *)(src + off + 64u));
+        __m512i v2 = _mm512_loadu_si512((const void *)(src + off + 128u));
+        __m512i v3 = _mm512_loadu_si512((const void *)(src + off + 192u));
+        _mm512_stream_si512((__m512i *)(dst + off), v0);
+        _mm512_stream_si512((__m512i *)(dst + off + 64u), v1);
+        _mm512_stream_si512((__m512i *)(dst + off + 128u), v2);
+        _mm512_stream_si512((__m512i *)(dst + off + 192u), v3);
+    }
+    for (; off + 64u <= nbytes; off += 64u) {
+        __m512i v = _mm512_loadu_si512((const void *)(src + off));
+        _mm512_stream_si512((__m512i *)(dst + off), v);
+    }
+    if (off < nbytes)
+        memcpy(dst + off, src + off, nbytes - off);
+}
 #endif
 
 static inline int nvjpeg2k_copy_plane_nt_nofence(uint8_t *dst, ptrdiff_t dst_stride,
@@ -467,6 +561,15 @@ static inline int nvjpeg2k_copy_plane_nt_nofence(uint8_t *dst, ptrdiff_t dst_str
                                                  int cpu_flags)
 {
 #if defined(NVJPEG2K_PACK_X86_SIMD) && !defined(NVJPEG2K_PACK_FORCE_SCALAR)
+    if ((cpu_flags & AV_CPU_FLAG_AVX512) &&
+        !(cpu_flags & AV_CPU_FLAG_AVX2) && row_bytes >= 256u) {
+        for (uint32_t y = 0; y < height; y++) {
+            nvjpeg2k_copy_row_nt_avx512(dst + (ptrdiff_t)y * dst_stride,
+                                        src + (ptrdiff_t)y * src_stride,
+                                        row_bytes);
+        }
+        return 1;
+    }
     if ((cpu_flags & AV_CPU_FLAG_AVX2) && row_bytes >= 128u) {
         for (uint32_t y = 0; y < height; y++) {
             nvjpeg2k_copy_row_nt_avx2(dst + (ptrdiff_t)y * dst_stride,

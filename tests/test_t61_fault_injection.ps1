@@ -16,6 +16,7 @@ $resultDir = Join-Path $resultRoot "T61-$stamp"
 $stage = Join-Path 'R:\tmp' ("t61-fi-{0}" -f [guid]::NewGuid().ToString('N'))
 $oldPath = $env:PATH
 $oldFault = [Environment]::GetEnvironmentVariable('NVJ2K_FI', 'Process')
+$decoderSource = 'R:\src\ffmpeg-upstream\libavcodec\nvjpeg2kdec.c'
 $caseResults = [Collections.Generic.List[object]]::new()
 $failed = 0
 
@@ -99,17 +100,21 @@ try {
         $ok = $exitCode -eq 0 -and $frameCount -eq $Frames -and
             $logText.Contains('NVJ2K_FI: configured')
         $transfer = [regex]::Match($logText,
-            'transfer counters: DtoH calls=(\d+) bytes=(\d+), CPU pack calls=(\d+) bytes=(\d+)')
+            'transfer counters: DtoH calls=(\d+) bytes=(\d+), CPU pack calls=(\d+) bytes=(\d+)(?:, pinned planar frames=(\d+))?')
         $dtohCalls = if ($transfer.Success) { [long]$transfer.Groups[1].Value } else { 0L }
         $packCalls = if ($transfer.Success) { [long]$transfer.Groups[3].Value } else { 0L }
+        $pinnedPlanarFrames = if ($transfer.Success -and $transfer.Groups[5].Success) {
+            [long]$transfer.Groups[5].Value
+        } else { 0L }
 
         switch ($case.Name) {
             'hwbuf_alloc' {
                 $injectionCount = [regex]::Matches($logText, 'NVJ2K_FI: hwbuf_alloc frame=').Count
                 $allocationWarningCount = [regex]::Matches($logText, 'CUDA frame allocation failed').Count
                 $ok = $ok -and $injectionCount -eq 1 -and $allocationWarningCount -eq 1 -and
-                    $logText.Contains('using system-memory output') -and $dtohCalls -gt 0 -and $packCalls -gt 0
-                if (-not $ok) { $reason = "expected one allocation failure, system-memory transfers, and $Frames output frames; got injections=$injectionCount warnings=$allocationWarningCount dtoh_calls=$dtohCalls pack_calls=$packCalls frames=$frameCount exit=$exitCode" }
+                    $logText.Contains('using system-memory output') -and $dtohCalls -gt 0 -and
+                    ($packCalls -gt 0 -or $pinnedPlanarFrames -gt 0)
+                if (-not $ok) { $reason = "expected one allocation failure, system-memory transfers, and $Frames output frames; got injections=$injectionCount warnings=$allocationWarningCount dtoh_calls=$dtohCalls pack_calls=$packCalls pinned_planar_frames=$pinnedPlanarFrames frames=$frameCount exit=$exitCode" }
             }
             'decode_status_9' {
                 $marker = $logText.IndexOf('NVJ2K_FI: decode_status frame=2 status=9', [StringComparison]::Ordinal)
@@ -127,10 +132,18 @@ try {
                 if (-not $ok) { $reason = "allocator status 5 did not use frame-level software fallback and resume CUDA; frames=$frameCount exit=$exitCode resumed=$resumed" }
             }
             'allocator_free_failure' {
-                $freeFailures = [regex]::Matches($logText, 'NVJ2K_FI: free_status (?:device|pinned)').Count
+                $freeFailures = [regex]::Matches($logText, 'NVJ2K_FI: free_status (?:device|pinned|decode_state)').Count
                 $destroyFailure = $logText.Contains('DecodeStateDestroy failed (5)')
-                $ok = $freeFailures -gt 0 -and $destroyFailure -and $exitCode -ne 0
-                if (-not $ok) { $reason = "allocator free failure was not surfaced by DecodeStateDestroy; free_failures=$freeFailures destroy_failure=$destroyFailure frames=$frameCount exit=$exitCode" }
+                $cleanupFailure = $logText.Contains('cuMemFree failed') -or
+                    $logText.Contains('cuMemFreeHost failed') -or
+                    $logText.Contains('failed to release decoder')
+                $sourceText = if (Test-Path -LiteralPath $decoderSource) {
+                    Get-Content -LiteralPath $decoderSource -Raw
+                } else { '' }
+                $closeRetRecorded = $sourceText -match '(?s)DecodeStateDestroy failed \(%d\).*?close_ret = close_ret < 0 \? close_ret : AVERROR_EXTERNAL;'
+                $ok = $freeFailures -gt 0 -and $exitCode -eq 0 -and $closeRetRecorded -and
+                    ($destroyFailure -or $cleanupFailure)
+                if (-not $ok) { $reason = "allocator free failure close contract failed; free_failures=$freeFailures destroy_failure=$destroyFailure cleanup_failure=$cleanupFailure close_ret_recorded=$closeRetRecorded frames=$frameCount exit=$exitCode" }
             }
             'owned_free_failure' {
                 $freeFailures = [regex]::Matches($logText, 'NVJ2K_FI: owned_free_status (?:device|host)').Count

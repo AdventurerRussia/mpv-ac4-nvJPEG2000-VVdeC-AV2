@@ -116,6 +116,10 @@ $integrationMap = @{
     'T72' = 'test_t72_cuda_d3d11_xyz12'
     'T73' = 'test_t73_av2_patch_separation'
     'T74' = 'test_t74_patch_separation'
+    'T78' = 'test_t78_sysmem_pinned_planes'
+    'T79' = 'test_t79_sysmem_pinned_perf'
+    'T81' = 'test_t81_avx512_decoder_perf'
+    'T82' = 'test_t82_decoder_close_error'
     'T77' = 'test_t77_threaded_sysmem_sync'
 }
 $integrationIdsByName = @{}
@@ -193,7 +197,7 @@ try {
                 } elseif ($id -in $codecTests) {
                     $flags += ' -I/r/install/include'
                     $libraries = '-L/r/install/lib -lavcodec -lavutil'
-                } elseif ($id -eq 23) {
+                } elseif ($id -in @(23, 80)) {
                     $libraries = '-L/r/install/lib -lavutil'
                 } elseif ($id -eq 69) {
                     $flags += ' -I/r/install/include'
@@ -272,6 +276,7 @@ $integrationTests = @(
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
     'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects', 'test_t72_cuda_d3d11_xyz12',
     'test_t73_av2_patch_separation', 'test_t74_patch_separation',
+    'test_t78_sysmem_pinned_planes',
     'test_t77_threaded_sysmem_sync'
 )
 $bgRuns = @()
@@ -285,6 +290,9 @@ if ($targeted) {
     if ($requestedIds -contains 'T57') { $integrationTests += $integrationMap['T57'] }
     if ($requestedIds -contains 'T58') { $integrationTests += $integrationMap['T58'] }
     if ($requestedIds -contains 'T61') { $integrationTests += $integrationMap['T61'] }
+    if ($requestedIds -contains 'T79') { $integrationTests += $integrationMap['T79'] }
+    if ($requestedIds -contains 'T81') { $integrationTests += $integrationMap['T81'] }
+    if ($requestedIds -contains 'T82') { $integrationTests += $integrationMap['T82'] }
 } else {
     $psExe = (Get-Command powershell.exe).Source
     foreach ($bgName in $cpuParallelTests) {
