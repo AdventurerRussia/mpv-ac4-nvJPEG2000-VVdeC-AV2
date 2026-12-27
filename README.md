@@ -1,20 +1,21 @@
 **English** · [Русский](README.ru.md)
 
-# MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
+# MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC, Dav1d & AV2 (Windows x64)
 
 [![Download](https://img.shields.io/badge/download-latest%20release-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/latest)
 [![Dolby AC-4](https://img.shields.io/badge/audio-Dolby%20AC--4-success?style=flat-square)](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf)
 [![NVIDIA nvJPEG2000](https://img.shields.io/badge/video-NVIDIA%20nvJPEG2000-76B900?style=flat-square&logo=nvidia&logoColor=white)](https://developer.nvidia.com/nvjpeg2000)
 [![H.266 / VVC](https://img.shields.io/badge/video-H.266%20%2F%20VVC-2962FF?style=flat-square)](https://github.com/fraunhoferhhi/vvdec)
+[![AV1 / dav1d](https://img.shields.io/badge/video-AV1%20%2F%20dav1d-5B6CFF?style=flat-square)](https://code.videolan.org/videolan/dav1d)
 [![AV2 / dav2d](https://img.shields.io/badge/video-AV2%20%2F%20dav2d-FF6D00?style=flat-square)](https://code.videolan.org/videolan/dav2d)
 [![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-informational?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases)
 
-A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that combines a patched FFmpeg multimedia pipeline with four optional/custom decoding capabilities:
+A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that combines a patched FFmpeg multimedia pipeline with five optional/custom decoding capabilities:
 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
 - **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
-- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. The mpv decoder priority patch puts `libdav1d` first for normal AV1 selection; mpv's hardware layer still uses native AV1 hardware decoding when the GPU and driver provide it.
+- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. The mpv decoder priority patch puts `libdav1d` first for normal AV1 selection. In this FFmpeg build, the native `av1` decoder is hardware-only and is selected when a compatible hardware backend is available.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
 Exact component versions and source commits are recorded in the release notes.
@@ -68,7 +69,7 @@ The portable package automatically loads `scripts/jpeg2000_autotune.lua`. Before
 
 Autotuning and codec-specific detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. The `d3d11va,nvdec` list still lets mpv select the CUDA-only JPEG 2000 hardware configuration automatically when the early guard is unavailable. `nvidia-smi.exe` is optional and is used for telemetry. During an uncached JPEG 2000 probe the GUI samples NVIDIA hardware once per second. When the core thread tests finish, the report closes and sampling stops; pressing F1 later can show the last report and resume sampling while it is visible. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
 
-For AV1, the mpv decoder priority layer prefers `libdav1d` when the user has not explicitly selected a decoder. When hardware decoding is requested, mpv can use native `av1` underneath the selected decoder through D3D11VA or another hardware backend. With `hwdec=no`, `libdav1d` remains the software decoder. An explicit `--vd=av1` selection is preserved.
+For AV1, the mpv decoder priority layer prefers `libdav1d` when the user has not explicitly selected a decoder. The native FFmpeg `av1` decoder in this build is hardware-only and can be used when a compatible hardware backend is available. With `hwdec=no`, `libdav1d` is the software decoder. An explicit `--vd=av1` selection is preserved and requests that native hardware decoder.
 
 #### ProRes Vulkan Video
 
@@ -86,7 +87,7 @@ The release profile uses D3D11 for ordinary playback. Opening a local ProRes fil
 
 [dav1d](https://code.videolan.org/videolan/dav1d) 1.6.0 is built as a static library and enabled in FFmpeg with `--enable-libdav1d`. This adds the `libdav1d` AV1 decoder to the portable build without a separate dav1d DLL. The native FFmpeg `av1` decoder remains available for comparison and for explicit selection with `--vd=av1`.
 
-The targeted performance test `tests/test_t90_dav1d_av1_benchmark.ps1` decodes the same AV1 fixture with the native `av1` path (`-hwaccel auto`) and software `libdav1d`, tries 1, 2, 4, 8 and automatic thread counts, repeats each mode, and reports median, maximum and minimum FPS. Run it with:
+The targeted performance test `tests/test_t90_dav1d_av1_benchmark.ps1` compares the hardware-only native `av1` path (`-hwaccel auto`) with software-only `libdav1d` (`-hwaccel none`). It tries 1, 2, 4, 8 and automatic thread counts, repeats each mode, records the selected hardware backend, checks the decoded frame count, and reports median, maximum and minimum FPS. Run it with:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\agent\run_all_tests.ps1 -Only T90
@@ -245,7 +246,7 @@ cmake -B vvdec/build -S vvdec \
 ninja -C vvdec/build install
 ```
 
-Install a compatible dav2d build and its `dav2d.pc` before enabling `--enable-libdav2d`; the patched FFmpeg configure checks for it with `pkg-config`. Ensure the VVdeC and dav2d headers, libraries and pkg-config files are visible to the UCRT64 toolchain. Configure and build FFmpeg:
+Install compatible dav1d and dav2d builds and their `dav1d.pc` / `dav2d.pc` files before enabling `--enable-libdav1d` and `--enable-libdav2d`; FFmpeg configure checks them with `pkg-config`. Ensure the VVdeC, dav1d and dav2d headers, libraries and pkg-config files are visible to the UCRT64 toolchain. Configure and build FFmpeg:
 
 ```bash
 ./configure \
@@ -325,8 +326,8 @@ helpers are no longer maintained; release builds use the scripts under
 Before reporting behavior or benchmark numbers, verify the build at runtime:
 
 ```bash
-ffmpeg -hide_banner -decoders | grep -E 'jpeg2000|vvdec|dav2d|ac4'
-mpv --vd=help | grep -E 'jpeg2000|vvdec|vvc|dav2d'
+ffmpeg -hide_banner -decoders | grep -E 'jpeg2000|vvdec|dav1d|av1|dav2d|ac4'
+mpv --vd=help | grep -E 'jpeg2000|vvdec|vvc|dav1d|av1|dav2d'
 ```
 
 Keep the following for every release:
@@ -334,6 +335,7 @@ Keep the following for every release:
 - exact mpv commit;
 - exact FFmpeg tag/commit;
 - exact VVdeC commit/tag;
+- exact dav1d version/commit/tag;
 - exact dav2d commit/tag;
 - nvJPEG2000 runtime version;
 - NVIDIA driver and GPU model;

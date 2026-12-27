@@ -40,12 +40,16 @@ $logDirectory = Join-Path $ReportDirectory 'logs'
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 
 $threadModes = @(1, 2, 4, 8, 0)
+$decodePaths = @('av1-hw', 'dav1d')
 $rows = [Collections.Generic.List[object]]::new()
 
 function Get-Median([double[]]$Values) {
     $sorted = @($Values | Sort-Object)
     if ($sorted.Count -eq 0) { return $null }
-    if ($sorted.Count % 2 -eq 1) { return [double]$sorted[[int]($sorted.Count / 2)] }
+    if ($sorted.Count % 2 -eq 1) {
+        $middleIndex = [int][math]::Floor($sorted.Count / 2.0)
+        return [double]$sorted[$middleIndex]
+    }
     return ([double]$sorted[$sorted.Count / 2 - 1] + [double]$sorted[$sorted.Count / 2]) / 2.0
 }
 
@@ -59,18 +63,19 @@ function Invoke-DecodeBenchmark {
     $threadLabel = if ($Threads -eq 0) { 'auto' } else { [string]$Threads }
     $logPath = Join-Path $logDirectory ("{0}-threads-{1}-run-{2}.log" -f $Decoder, $threadLabel, $Run)
     $arguments = @('-hide_banner', '-nostdin', '-loglevel', 'info', '-benchmark')
-    if ($Decoder -eq 'av1') {
+    if ($Decoder -eq 'av1-hw') {
         # In this FFmpeg build the native AV1 decoder exposes the GPU-backed
         # path.  Let FFmpeg select the installed DXVA/D3D11/CUDA backend so
         # the comparison measures the actual built-in decoder path.
         $arguments += @('-hwaccel', 'auto')
-    } else {
+    } elseif ($Decoder -eq 'dav1d') {
         # Keep the Dav1d side of the comparison strictly software-only even
         # if a future FFmpeg default starts probing hardware automatically.
         $arguments += @('-hwaccel', 'none')
     }
+    $codec = if ($Decoder -eq 'dav1d') { 'libdav1d' } else { 'av1' }
     $arguments += @(
-        '-threads', [string]$Threads, '-c:v', $Decoder, '-i', $InputPath,
+        '-threads', [string]$Threads, '-c:v', $codec, '-i', $InputPath,
         '-frames:v', [string]$Frames, '-an', '-f', 'null', 'NUL'
     )
     $savedErrorActionPreference = $ErrorActionPreference
@@ -87,34 +92,49 @@ function Invoke-DecodeBenchmark {
     }
 
     $text = $output -join "`n"
+    $frameMatches = [regex]::Matches($text, '(?m)\bframe=\s*([0-9]+)\b')
+    if ($frameMatches.Count -eq 0) {
+        throw "$Decoder/$threadLabel run $Run did not report the decoded frame count. See $logPath"
+    }
+    $decodedFrames = [int]$frameMatches[$frameMatches.Count - 1].Groups[1].Value
+    if ($decodedFrames -ne $Frames) {
+        throw "$Decoder/$threadLabel run $Run decoded $decodedFrames frames; expected $Frames. See $logPath"
+    }
     if ($text -notmatch 'rtime=([0-9]+(?:\.[0-9]+)?)s') {
         throw "$Decoder/$threadLabel run $Run did not report FFmpeg benchmark rtime. See $logPath"
     }
     $rtime = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
     if ($rtime -le 0) { throw "$Decoder/$threadLabel run $Run reported an invalid rtime=$rtime." }
-    $fps = $Frames / $rtime
+    $fps = $decodedFrames / $rtime
+    $selectedHwAccel = 'none (software)'
+    if ($Decoder -eq 'av1-hw' -and $text -match '(?m)Using auto hwaccel type ([A-Za-z0-9_]+)') {
+        $selectedHwAccel = $Matches[1]
+    } elseif ($Decoder -eq 'av1-hw') {
+        $selectedHwAccel = 'none (software fallback)'
+    }
     return [pscustomobject]@{
         Decoder = $Decoder
+        SelectedHwAccel = $selectedHwAccel
         Threads = $threadLabel
         Run = $Run
-        Frames = $Frames
+        Frames = $decodedFrames
         RTimeSeconds = [math]::Round($rtime, 6)
         FPS = [math]::Round($fps, 3)
         Log = $logPath
     }
 }
 
-foreach ($decoder in @('av1', 'libdav1d')) {
+foreach ($decoder in $decodePaths) {
     foreach ($threads in $threadModes) {
         for ($run = 1; $run -le $Runs; $run++) {
             $row = Invoke-DecodeBenchmark -Decoder $decoder -Threads $threads -Run $run
             $rows.Add($row)
-            Write-Output ("T90 {0} threads={1} run={2}: {3} FPS" -f $decoder, $row.Threads, $run, $row.FPS)
+            Write-Output ("T90 {0} threads={1} run={2}: {3} FPS ({4})" -f $decoder, $row.Threads, $run, $row.FPS, $row.SelectedHwAccel)
         }
     }
 }
 
-$summaries = foreach ($decoder in @('av1', 'libdav1d')) {
+$summaries = foreach ($decoder in $decodePaths) {
     $decoderRows = @($rows | Where-Object Decoder -eq $decoder)
     $modes = foreach ($group in ($decoderRows | Group-Object Threads)) {
         $values = @($group.Group | ForEach-Object { [double]$_.FPS })
@@ -128,20 +148,22 @@ $summaries = foreach ($decoder in @('av1', 'libdav1d')) {
         }
     }
     $best = $modes | Sort-Object MedianFPS -Descending | Select-Object -First 1
+    $bestMaximum = $modes | Sort-Object MaxFPS -Descending | Select-Object -First 1
+    $hardware = @($decoderRows | Select-Object -ExpandProperty SelectedHwAccel -Unique)
     [pscustomobject]@{
         Decoder = $decoder
+        SelectedHwAccel = ($hardware -join ', ')
         BestThreads = $best.Threads
         BestMedianFPS = $best.MedianFPS
-        BestMaxFPS = $best.MaxFPS
+        BestMaximumThreads = $bestMaximum.Threads
+        BestMaxFPS = $bestMaximum.MaxFPS
         BestMinFPS = $best.MinFPS
         Modes = @($modes)
     }
 }
 
-$av1 = $summaries | Where-Object Decoder -eq 'av1'
-$dav1d = $summaries | Where-Object Decoder -eq 'libdav1d'
-$winner = if ($dav1d.BestMedianFPS -ge $av1.BestMedianFPS) { 'libdav1d' } else { 'av1' }
-$winnerByMaxFPS = if ($dav1d.BestMaxFPS -ge $av1.BestMaxFPS) { 'libdav1d' } else { 'av1' }
+$winner = $summaries | Sort-Object BestMedianFPS -Descending | Select-Object -First 1
+$winnerByMaxFPS = $summaries | Sort-Object BestMaxFPS -Descending | Select-Object -First 1
 $result = [pscustomobject]@{
     Test = 'T90'
     InputPath = $InputPath
@@ -149,8 +171,8 @@ $result = [pscustomobject]@{
     Runs = $Runs
     ThreadModes = $threadModes
     Decoders = $summaries
-    WinnerByBestMedianFPS = $winner
-    WinnerByBestMaxFPS = $winnerByMaxFPS
+    WinnerByBestMedianFPS = $winner.Decoder
+    WinnerByBestMaxFPS = $winnerByMaxFPS.Decoder
     NativeAV1HardwareAcceleration = 'auto'
     Dav1dVersion = '1.6.0'
     GeneratedUtc = [DateTime]::UtcNow.ToString('o')
@@ -161,16 +183,16 @@ $markdown = [Collections.Generic.List[string]]::new()
 $markdown.Add('# AV1 decoder benchmark')
 $markdown.Add('')
 $markdown.Add("Input: ``$InputPath``; frames: $Frames; runs per thread mode: $Runs.")
-$markdown.Add('The native `av1` decoder is run with `-hwaccel auto`; `libdav1d` is the software path. FPS is `frames / FFmpeg -benchmark rtime`; the best mode is selected by median FPS.')
+$markdown.Add('In this FFmpeg build, native av1 is hardware-only and is tested with `-hwaccel auto`; libdav1d is explicitly forced to software with `-hwaccel none`. The selected hardware backend is recorded per run. FPS uses the requested frame count divided by FFmpeg `-benchmark rtime`; runs with decode errors fail.')
 $markdown.Add('')
-$markdown.Add('| Decoder | Best threads | Median FPS | Max FPS | Min FPS |')
-$markdown.Add('|---|---:|---:|---:|---:|')
+$markdown.Add('| Decoder | Hardware backend | Best median threads | Median FPS | Max-FPS threads | Max FPS | Min FPS in median mode |')
+$markdown.Add('|---|---|---:|---:|---:|---:|---:|')
 foreach ($summary in $summaries) {
-    $markdown.Add("| $($summary.Decoder) | $($summary.BestThreads) | $($summary.BestMedianFPS) | $($summary.BestMaxFPS) | $($summary.BestMinFPS) |")
+    $markdown.Add("| $($summary.Decoder) | $($summary.SelectedHwAccel) | $($summary.BestThreads) | $($summary.BestMedianFPS) | $($summary.BestMaximumThreads) | $($summary.BestMaxFPS) | $($summary.BestMinFPS) |")
 }
 $markdown.Add('')
-$markdown.Add("Winner by best median FPS: **$winner**.")
-$markdown.Add("Winner by best single-run FPS: **$winnerByMaxFPS**.")
+$markdown.Add("Winner by best median FPS: **$($winner.Decoder)**.")
+$markdown.Add("Winner by best single-run FPS: **$($winnerByMaxFPS.Decoder)**.")
 $markdown.Add('')
 $markdown.Add('| Decoder | Threads | Median FPS | Max FPS | Min FPS |')
 $markdown.Add('|---|---:|---:|---:|---:|')
@@ -180,4 +202,4 @@ foreach ($summary in $summaries) {
     }
 }
 $markdown -join "`n" | Set-Content -LiteralPath (Join-Path $ReportDirectory 'latest.md') -Encoding UTF8
-Write-Output "T90 PASS: compared native av1 (-hwaccel auto) and dav1d 1.6.0; median winner=$winner, max-FPS winner=$winnerByMaxFPS. Reports: $ReportDirectory"
+Write-Output "T90 PASS: compared native av1 hardware and dav1d 1.6.0 software paths; median winner=$($winner.Decoder), max-FPS winner=$($winnerByMaxFPS.Decoder). Reports: $ReportDirectory"

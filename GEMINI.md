@@ -6,6 +6,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 2. **`ac4`**: Dolby AC-4 audio decoder with Dolby Atmos / immersive audio bitstream parsing.
 3. **`libvvdec`**: Fraunhofer HHI VVdeC software decoder for next-gen H.266 / VVC video, patched into mpv with automatic fallback priority over native VVC.
 4. **`libdav2d`**: VideoLAN `dav2d` software decoder for next-gen AV2 video (statically linked into `avcodec-63.dll` from `R:\src\dav2d`), with `av2_parser` and IVF (`AV02`) / Matroska (`V_AV2`) / MP4 (`av02`) container support.
+5. **`libdav1d`**: VideoLAN `dav1d` 1.6.0 software decoder for AV1, statically linked into FFmpeg. The mpv decoder-priority patch selects it when the native hardware-only `av1` decoder is unavailable or hardware decoding is disabled.
 
 ---
 
@@ -241,7 +242,7 @@ When working on decoder tasks and audit items:
   - `tests/test_t73_av2_patch_separation.ps1` and `tests/test_t74_patch_separation.ps1` — verify that AV2 demux/timing changes stay in their own patch and that all nine published patches have isolated scopes and matching mirror copies.
   - `tests/test_t88_hwdec_profile.ps1` — verifies the D3D11VA-first release profile, the CUDA-only JPEG 2000 selection contract, the mpv AV1 `libdav1d` priority, and the Lua autotuner's JPEG 2000 override/restore behavior.
   - `tests/test_t89_hwdec_profile_runtime.ps1` — stages the portable player with executable-directory scripts enabled and verifies that the Lua guard selects `nvdec` before a real JPEG 2000 decoder initialization.
-  - `tests/test_t90_dav1d_av1_benchmark.ps1` — targeted AV1 decoder performance test. It compares FFmpeg's native `av1` path with `-hwaccel auto` against software `libdav1d`, tries 1/2/4/8/automatic thread counts, repeats each mode, and writes JSON/Markdown plus raw logs under `tests/results/dav1d_av1_benchmark/`. Run it with `agent/run_all_tests.ps1 -Only T90`; it is intentionally excluded from the default suite because it is hardware and workload dependent.
+  - `tests/test_t90_dav1d_av1_benchmark.ps1` — targeted AV1 decoder performance test. In this FFmpeg build, native `av1` is hardware-only; T90 compares it with `-hwaccel auto` against software `libdav1d` with hardware acceleration disabled, records the selected native backend, verifies the exact decoded frame count, tries 1/2/4/8/automatic thread counts, repeats each mode, and writes JSON/Markdown plus raw logs under `tests/results/dav1d_av1_benchmark/`. Run it with `agent/run_all_tests.ps1 -Only T90`; it is intentionally excluded from the default suite because it is hardware and workload dependent.
   - `tests/test_cuda_d3d11_faults.ps1` and `tests/test_cuda_d3d11_faults.c` — standalone injected-fault regression suite (9 scenarios) for the production `hwdec_cuda_d3d11.c` mapper. Run from the project root (`R:\tests\test_cuda_d3d11_faults.ps1`).
   - `tests/test_environment_guards.ps1` — standalone regression tests for `agent/env.ps1` physical-root and `R:` mount guards. Run from the project root.
   - `tests/test_msys_stage_concurrency.ps1` and `tests/test_msys_stage_stub.c` — standalone concurrent runtime-DLL staging test for `agent/msys.ps1` using a compiled stub `bash.exe`. Run from the project root.

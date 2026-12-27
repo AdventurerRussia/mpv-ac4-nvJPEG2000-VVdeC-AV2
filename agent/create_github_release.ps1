@@ -178,7 +178,7 @@ if ($Version -and $bodyText -match '(?i)\blibplacebo\b') {
     throw 'Release notes must not list libplacebo (permanent release-notes policy).'
 }
 if ($Version) {
-    $requiredComponents = @('mpv', 'FFmpeg', 'nvJPEG2000', 'VVdeC', 'libdav2d', 'yt-dlp')
+    $requiredComponents = @('mpv', 'FFmpeg', 'nvJPEG2000', 'VVdeC', 'dav1d', 'libdav2d', 'yt-dlp')
     $missingComponents = @($requiredComponents | Where-Object { $bodyText -notmatch ('\*\*' + [regex]::Escape($_) + '\*\*') })
     if ($missingComponents.Count -gt 0) {
         throw "Release notes Component Versions section is missing: $($missingComponents -join ', ')."
