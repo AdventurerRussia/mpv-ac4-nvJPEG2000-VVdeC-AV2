@@ -68,7 +68,7 @@ if ($Only) {
 $targeted = $requestedIds.Count -gt 0
 
 $allTestFiles = @(Get-ChildItem "R:\tests\test_t*.c" -File |
-    Where-Object { $_.BaseName -ne 'test_t71_cuda_d3d11_defects' } |
+    Where-Object { $_.BaseName -notin @('test_t71_cuda_d3d11_defects', 'test_t86_cuda_d3d11_audit_330') } |
     Sort-Object Name)
 $seen = @{}
 foreach ($src in $allTestFiles) {
@@ -120,6 +120,7 @@ $integrationMap = @{
     'T79' = 'test_t79_sysmem_pinned_perf'
     'T81' = 'test_t81_avx512_decoder_perf'
     'T82' = 'test_t82_decoder_close_error'
+    'T86' = 'test_t86_cuda_d3d11_audit_330'
     'T77' = 'test_t77_threaded_sysmem_sync'
 }
 $integrationIdsByName = @{}
@@ -264,7 +265,8 @@ $cpuParallelTests = @(
     'test_t60_parser_fuzz', 'test_t27_mpvs_patch_chain',
     'test_t59_abi_vs_sdk', 'test_t29_nonwindows_options', 'test_t73_av2_patch_separation',
     'test_t74_patch_separation',
-    'test_t31_cuda_d3d11_audit'
+    'test_t31_cuda_d3d11_audit',
+    'test_t86_cuda_d3d11_audit_330'
 )
 $integrationTests = @(
     'test_t14_zero_copy', 'test_t15_differential',
@@ -277,7 +279,8 @@ $integrationTests = @(
     'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects', 'test_t72_cuda_d3d11_xyz12',
     'test_t73_av2_patch_separation', 'test_t74_patch_separation',
     'test_t78_sysmem_pinned_planes',
-    'test_t77_threaded_sysmem_sync'
+    'test_t77_threaded_sysmem_sync',
+    'test_t86_cuda_d3d11_audit_330'
 )
 $bgRuns = @()
 if ($targeted) {

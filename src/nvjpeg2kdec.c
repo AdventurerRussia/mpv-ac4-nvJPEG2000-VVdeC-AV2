@@ -796,7 +796,8 @@ static AVBufferRef *nvjpeg2k_pinned_frame_alloc(NVJPEG2KContext *ctx, size_t siz
     int best = -1;
     size_t best_size = 0;
 
-    if (!pool || !state || !state->pinned_frame_pool_ref)
+    if (!pool || !state || !state->pinned_frame_pool_ref ||
+        !size || size > (size_t)INT_MAX)
         return NULL;
 
     ff_mutex_lock(&pool->mutex);
@@ -1985,6 +1986,8 @@ static int attach_jp2_icc_profile(AVCodecContext *avctx, AVFrame *frame,
     int ret;
 
     if (!is_jp2_container(pkt->data, pkt->size))
+        return 0;
+    if (av_frame_get_side_data(frame, AV_FRAME_DATA_ICC_PROFILE))
         return 0;
     header = find_jp2_box(pkt->data, pkt->size, "jp2h", &header_size);
     if (!header)
@@ -3923,6 +3926,7 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         if (ret < 0)
             goto done;
     } else if (!use_hw && sysmem_zc_xyz12) {
+        av_frame_unref(frame);
         frame->width = (int)comp_info[0].component_width;
         frame->height = (int)comp_info[0].component_height;
         frame->format = pix_fmt;
@@ -4256,7 +4260,8 @@ done:
             fallback = 0;
             sticky = 0;
         }
-        nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
+        if (sticky)
+            nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
     }
     if (ret < 0 && !fallback)
         av_frame_unref(frame);
@@ -4446,7 +4451,7 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
             if (cleanup_ret < 0) {
                 av_log(avctx, AV_LOG_WARNING,
                        "nvjpeg2k: failed to release decoder-owned CUDA buffers during close\n");
-                close_ret = cleanup_ret;
+                close_ret = close_ret < 0 ? close_ret : cleanup_ret;
                 retain_cuda_dlls = 1;
             }
             cleanup_ret = free_device_cache(ctx);
@@ -4490,6 +4495,8 @@ static av_cold int nvjpeg2k_decode_close(AVCodecContext *avctx)
                         pool->retain_on_error = 1;
                     pool->count = out;
                     pool->total_bytes = retained_bytes;
+                } else if (pool->retain_on_error) {
+                    pool_free_failed = 1;
                 }
                 ff_mutex_unlock(&pool->mutex);
                 if (pool_free_failed) {

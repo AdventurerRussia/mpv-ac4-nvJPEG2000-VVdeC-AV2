@@ -114,6 +114,30 @@ def main():
         altered['other-directory/injected.txt'] = b'extra\n'
         make_zip(altered)
         check('unexpected archive path', False, 'Unexpected release ZIP entry path')
+        altered = dict(entries)
+        altered[PREFIX + 'debug.pdb'] = b'pdb'
+        make_zip(altered)
+        check('forbidden debug symbols', False, 'Forbidden release ZIP entry')
+        altered = dict(entries)
+        altered[PREFIX + 'portable_config/mpv.conf'] = b'bad'
+        make_zip(altered)
+        check('forbidden portable_config', False, 'Forbidden release ZIP entry')
+        altered = dict(entries)
+        altered[PREFIX + 'mpv/jpeg2000-thread-cache.json'] = b'{}'
+        make_zip(altered)
+        check('forbidden autotuner cache', False, 'Forbidden release ZIP entry')
+        altered = dict(entries)
+        altered[PREFIX + 'empty.dll'] = b''
+        make_zip(altered)
+        check('zero-byte binary', False, 'Zero-byte release ZIP binary')
+        altered = dict(entries)
+        altered[PREFIX + 'avcodec-63.dll'] = b'NVJ2K_FAULT_INJECTION marker'
+        write(install / 'avcodec-63.dll', altered[PREFIX + 'avcodec-63.dll'])
+        write(player / 'avcodec-63.dll', altered[PREFIX + 'avcodec-63.dll'])
+        make_zip(altered)
+        check('fault-injection marker in ZIP avcodec', False, 'fault-injection markers')
+        write(install / 'avcodec-63.dll', entries[PREFIX + 'avcodec-63.dll'])
+        write(player / 'avcodec-63.dll', entries[PREFIX + 'avcodec-63.dll'])
     print('Release ZIP guard tests passed.')
     return 0
 

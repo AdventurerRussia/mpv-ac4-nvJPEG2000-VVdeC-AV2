@@ -1,8 +1,8 @@
 diff --git a/meson.build b/meson.build
-index 9037399..a6046ba 100644
+index 8151364..0c0fed9 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1405,21 +1405,25 @@ cuda_hwaccel = get_option('cuda-hwaccel').require(
+@@ -1408,21 +1408,25 @@ cuda_hwaccel = get_option('cuda-hwaccel').require(
      error_message: 'ffnvcodec was not found!',
  )
  features += {'cuda-hwaccel': cuda_hwaccel.allowed()}
@@ -34,7 +34,7 @@ index 9037399..a6046ba 100644
  android_media_ndk = get_option('android-media-ndk').require(
      features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
 diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
-index 3995f46..c322f08 100644
+index 3995f46..951e339 100644
 --- a/video/out/hwdec/hwdec_cuda.c
 +++ b/video/out/hwdec/hwdec_cuda.c
 @@ -28,13 +28,17 @@
@@ -104,7 +104,7 @@ index 3995f46..c322f08 100644
  
      return -1;
  }
-@@ -165,6 +173,79 @@ static void cuda_uninit(struct ra_hwdec *hw)
+@@ -165,6 +173,90 @@ static void cuda_uninit(struct ra_hwdec *hw)
  #undef CHECK_CU
  #define CHECK_CU(x) check_cu((mapper)->owner, (x), #x)
  
@@ -167,13 +167,24 @@ index 3995f46..c322f08 100644
 +    }
 +
 +    if (CHECK_CU(cu->cuModuleLoadData(&p->xyz12_module,
-+                                     xyz12_to_rgba64_ptx)) < 0)
++                                     xyz12_to_rgba64_ptx)) < 0) {
++        p->xyz12_module = NULL;
 +        return -1;
++    }
 +    if (CHECK_CU(cu->cuModuleGetFunction(&p->xyz12_kernel, p->xyz12_module,
-+                                         "xyz12_to_rgba64")) < 0)
++                                         "xyz12_to_rgba64")) < 0) {
++        CHECK_CU(cu->cuModuleUnload(p->xyz12_module));
++        p->xyz12_module = NULL;
++        p->xyz12_kernel = NULL;
 +        return -1;
-+    if (CHECK_CU(cu->cuMemAlloc(&p->xyz12_buffer, size)) < 0)
++    }
++    if (CHECK_CU(cu->cuMemAlloc(&p->xyz12_buffer, size)) < 0) {
++        CHECK_CU(cu->cuModuleUnload(p->xyz12_module));
++        p->xyz12_module = NULL;
++        p->xyz12_kernel = NULL;
++        p->xyz12_buffer = 0;
 +        return -1;
++    }
 +
 +    p->xyz12_buffer_size = size;
 +    MP_VERBOSE(mapper, "CUDA XYZ12 -> %s GPU conversion enabled for rendering.\n",
@@ -184,7 +195,7 @@ index 3995f46..c322f08 100644
  static int mapper_init(struct ra_hwdec_mapper *mapper)
  {
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
-@@ -177,14 +258,33 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+@@ -177,14 +269,33 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
  
      int imgfmt = mapper->src_params.hw_subfmt;
      mapper->dst_params = mapper->src_params;
@@ -221,7 +232,7 @@ index 3995f46..c322f08 100644
          return -1;
      }
  
-@@ -192,6 +287,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+@@ -192,6 +303,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
      if (ret < 0)
          return ret;
  
@@ -234,7 +245,7 @@ index 3995f46..c322f08 100644
      for (int n = 0; n < desc.num_planes; n++) {
          if (!p_owner->ext_init(mapper, desc.planes[n], n)) {
              ret = -1;
-@@ -214,13 +315,26 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
+@@ -214,13 +331,26 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
  
@@ -265,7 +276,7 @@ index 3995f46..c322f08 100644
  }
  
  static void mapper_unmap(struct ra_hwdec_mapper *mapper)
-@@ -233,52 +347,103 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+@@ -233,52 +363,134 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
      struct cuda_hw_priv *p_owner = mapper->owner->priv;
      CudaFunctions *cu = p_owner->cu;
      CUcontext dummy;
@@ -285,6 +296,13 @@ index 3995f46..c322f08 100644
 +        int n = 0;
 +        if (p_owner->ext_wait && !p_owner->ext_wait(mapper, n)) {
 +            ret = -1;
++        } else if (!mapper->src || mapper->dst_params.w <= 0 ||
++                   mapper->dst_params.h <= 0 || !p->xyz12_kernel ||
++                   !p->cu_array[0]) {
++            MP_ERR(mapper, "Invalid CUDA XYZ12 conversion state.\n");
++            if (p_owner->ext_signal)
++                p_owner->ext_signal(mapper, n);
++            ret = -1;
 +        } else {
 +            CUdeviceptr src = (CUdeviceptr)(uintptr_t)mapper->src->planes[0];
 +            CUdeviceptr dst = p->xyz12_buffer;
@@ -299,6 +317,7 @@ index 3995f46..c322f08 100644
 +            if (!src || !dst || raw_src_pitch <= 0 ||
 +                (size_t)raw_src_pitch < (size_t)width * 6u ||
 +                ((size_t)raw_src_pitch & 1u) != 0 ||
++                dst_pitch > SIZE_MAX / height ||
 +                dst_pitch * height > p->xyz12_buffer_size) {
 +                MP_ERR(mapper, "Invalid CUDA XYZ12 conversion buffers.\n");
 +                ret = -1;
@@ -350,20 +369,42 @@ index 3995f46..c322f08 100644
 -        ret = CHECK_CU(cu->cuMemcpy2DAsync(&cpy, 0));
 -        if (ret < 0)
 -            goto error;
--
++            int plane_w = mp_image_plane_w(&p->layout, n);
++            int plane_h = mp_image_plane_h(&p->layout, n);
++            if (!mapper->src || !mapper->src->planes[n] || !p->cu_array[n] ||
++                !mapper->tex[n] || !mapper->tex[n]->params.format ||
++                plane_w <= 0 || plane_h <= 0 ||
++                (size_t)plane_w > SIZE_MAX / mapper->tex[n]->params.format->pixel_size) {
++                MP_ERR(mapper, "Invalid CUDA plane %d copy state.\n", n);
++                if (p_owner->ext_signal)
++                    p_owner->ext_signal(mapper, n);
++                ret = -1;
++                break;
++            }
++            size_t width_bytes = (size_t)plane_w *
++                                 mapper->tex[n]->params.format->pixel_size;
++            if (mapper->src->stride[n] <= 0 ||
++                (size_t)mapper->src->stride[n] < width_bytes) {
++                MP_ERR(mapper, "Invalid CUDA plane %d source stride (%d).\n",
++                       n, mapper->src->stride[n]);
++                if (p_owner->ext_signal)
++                    p_owner->ext_signal(mapper, n);
++                ret = -1;
++                break;
++            }
+ 
 -        if (p_owner->ext_signal) {
 -            if (!p_owner->ext_signal(mapper, n))
 -                goto error;
 +            CUDA_MEMCPY2D cpy = {
 +                .srcMemoryType = CU_MEMORYTYPE_DEVICE,
 +                .srcDevice     = (CUdeviceptr)mapper->src->planes[n],
-+                .srcPitch      = mapper->src->stride[n],
++                .srcPitch      = (size_t)mapper->src->stride[n],
 +                .srcY          = 0,
 +                .dstMemoryType = CU_MEMORYTYPE_ARRAY,
 +                .dstArray      = p->cu_array[n],
-+                .WidthInBytes  = mp_image_plane_w(&p->layout, n) *
-+                                 mapper->tex[n]->params.format->pixel_size,
-+                .Height        = mp_image_plane_h(&p->layout, n),
++                .WidthInBytes  = width_bytes,
++                .Height        = (size_t)plane_h,
 +            };
 +
 +            copy_attempted = true;
@@ -452,10 +493,10 @@ index d63f0ce..7c2587f 100644
  int check_cu(const struct ra_hwdec *hw, CUresult err, const char *func);
 diff --git a/video/out/hwdec/hwdec_cuda_d3d11.c b/video/out/hwdec/hwdec_cuda_d3d11.c
 new file mode 100644
-index 0000000..864244e
+index 0000000..62ec3cb
 --- /dev/null
 +++ b/video/out/hwdec/hwdec_cuda_d3d11.c
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,255 @@
 +/*
 + * Copyright (c) 2026
 + *
@@ -558,6 +599,7 @@ index 0000000..864244e
 +error_device:
 +    if (ed3d->cu_res)
 +        CHECK_CU(cu->cuGraphicsUnregisterResource(ed3d->cu_res));
++    ra_tex_free(mapper->ra, &mapper->tex[n]);
 +    p->ext[n] = NULL;
 +    talloc_free(ed3d);
 +    ID3D11Device_Release(device);
@@ -655,7 +697,9 @@ index 0000000..864244e
 +
 +    if (!cu->cuD3D11GetDevices || !cu->cuGraphicsD3D11RegisterResource ||
 +        !cu->cuGraphicsUnregisterResource || !cu->cuGraphicsMapResources ||
-+        !cu->cuGraphicsUnmapResources || !cu->cuGraphicsSubResourceGetMappedArray) {
++        !cu->cuGraphicsUnmapResources || !cu->cuGraphicsSubResourceGetMappedArray ||
++        !cu->cuDeviceGet || !cu->cuCtxCreate ||
++        !cu->cuMemcpy2DAsync || !cu->cuStreamSynchronize) {
 +        MP_VERBOSE(hw, "CUDA D3D11 interop symbols are unavailable.\n");
 +        ID3D11Device_Release(device);
 +        return false;
@@ -687,8 +731,10 @@ index 0000000..864244e
 +    ret = check_cu(hw, cu->cuCtxCreate(&p->display_ctx,
 +                                       CU_CTX_SCHED_BLOCKING_SYNC, display_dev),
 +                   "cuCtxCreate");
-+    if (ret < 0)
++    if (ret < 0) {
++        p->display_ctx = NULL;
 +        return false;
++    }
 +
 +    p->decode_ctx = p->display_ctx;
 +    // D3D11 graphics interop has no explicit semaphore path in the current

@@ -292,10 +292,10 @@ index 00000000..44fb5352
 +#endif /* AVCODEC_NVJPEG2K_LOADER_H */
 diff --git a/libavcodec/nvjpeg2kdec.c b/libavcodec/nvjpeg2kdec.c
 new file mode 100644
-index 00000000..4390c8d3
+index 00000000..8cb96cf5
 --- /dev/null
 +++ b/libavcodec/nvjpeg2kdec.c
-@@ -0,0 +1,4748 @@
+@@ -0,0 +1,4755 @@
 +/*
 + * JPEG 2000 decoder using NVIDIA nvJPEG2000 GPU library (dynamic loading)
 + *
@@ -1094,7 +1094,8 @@ index 00000000..4390c8d3
 +    int best = -1;
 +    size_t best_size = 0;
 +
-+    if (!pool || !state || !state->pinned_frame_pool_ref)
++    if (!pool || !state || !state->pinned_frame_pool_ref ||
++        !size || size > (size_t)INT_MAX)
 +        return NULL;
 +
 +    ff_mutex_lock(&pool->mutex);
@@ -2283,6 +2284,8 @@ index 00000000..4390c8d3
 +    int ret;
 +
 +    if (!is_jp2_container(pkt->data, pkt->size))
++        return 0;
++    if (av_frame_get_side_data(frame, AV_FRAME_DATA_ICC_PROFILE))
 +        return 0;
 +    header = find_jp2_box(pkt->data, pkt->size, "jp2h", &header_size);
 +    if (!header)
@@ -4221,6 +4224,7 @@ index 00000000..4390c8d3
 +        if (ret < 0)
 +            goto done;
 +    } else if (!use_hw && sysmem_zc_xyz12) {
++        av_frame_unref(frame);
 +        frame->width = (int)comp_info[0].component_width;
 +        frame->height = (int)comp_info[0].component_height;
 +        frame->format = pix_fmt;
@@ -4554,7 +4558,8 @@ index 00000000..4390c8d3
 +            fallback = 0;
 +            sticky = 0;
 +        }
-+        nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
++        if (sticky)
++            nvjpeg2k_thread_state_mark_unsupported(ctx, &sig);
 +    }
 +    if (ret < 0 && !fallback)
 +        av_frame_unref(frame);
@@ -4744,7 +4749,7 @@ index 00000000..4390c8d3
 +            if (cleanup_ret < 0) {
 +                av_log(avctx, AV_LOG_WARNING,
 +                       "nvjpeg2k: failed to release decoder-owned CUDA buffers during close\n");
-+                close_ret = cleanup_ret;
++                close_ret = close_ret < 0 ? close_ret : cleanup_ret;
 +                retain_cuda_dlls = 1;
 +            }
 +            cleanup_ret = free_device_cache(ctx);
@@ -4788,6 +4793,8 @@ index 00000000..4390c8d3
 +                        pool->retain_on_error = 1;
 +                    pool->count = out;
 +                    pool->total_bytes = retained_bytes;
++                } else if (pool->retain_on_error) {
++                    pool_free_failed = 1;
 +                }
 +                ff_mutex_unlock(&pool->mutex);
 +                if (pool_free_failed) {
@@ -5130,7 +5137,7 @@ index cbad434f..de73147b 100644
  #include "pixfmt.h"
 diff --git a/libavcodec/nvjpeg2k_pack.h b/libavcodec/nvjpeg2k_pack.h
 new file mode 100644
-index 00000000..b81d1585
+index 00000000..4b08d902
 --- /dev/null
 +++ b/libavcodec/nvjpeg2k_pack.h
 @@ -0,0 +1,622 @@
@@ -5470,7 +5477,7 @@ index 00000000..b81d1585
 +        (height > 1 && (src_pitch > SIZE_MAX / (height - 1) ||
 +                        (size_t)dst_stride > SIZE_MAX / (height - 1))))
 +        return -1;
-+    if (shift == 0) {
++    if (shift == 0 && bpp == dst_b) {
 +        if (nvjpeg2k_copy_plane_nt_nofence(dst, (ptrdiff_t)dst_stride,
 +                                           (const uint8_t *)src, (ptrdiff_t)src_pitch,
 +                                           (size_t)width * dst_b, height, cpu_flags) &&

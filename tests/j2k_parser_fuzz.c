@@ -21,6 +21,8 @@ typedef struct { const uint8_t *data; int size; } AVPacket;
 typedef struct { uint8_t *data; } AVFrameSideData;
 enum { AV_FRAME_DATA_ICC_PROFILE = 1 };
 static AVFrameSideData g_sd;
+static const AVFrameSideData *av_frame_get_side_data(const AVFrame *f, int t)
+{ (void)f; (void)t; return g_sd.data ? &g_sd : NULL; }
 static int ff_frame_new_side_data(AVCodecContext *c, AVFrame *f, int t, size_t sz, AVFrameSideData **sd){
     free(g_sd.data); g_sd.data = malloc(sz); *sd = &g_sd; return 0; }
 #include "parser_extract.inc"

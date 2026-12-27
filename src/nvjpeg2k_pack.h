@@ -334,7 +334,7 @@ static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
         (height > 1 && (src_pitch > SIZE_MAX / (height - 1) ||
                         (size_t)dst_stride > SIZE_MAX / (height - 1))))
         return -1;
-    if (shift == 0) {
+    if (shift == 0 && bpp == dst_b) {
         if (nvjpeg2k_copy_plane_nt_nofence(dst, (ptrdiff_t)dst_stride,
                                            (const uint8_t *)src, (ptrdiff_t)src_pitch,
                                            (size_t)width * dst_b, height, cpu_flags) &&

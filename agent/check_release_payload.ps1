@@ -58,10 +58,18 @@ function Get-PathHash {
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ZipPath).ProviderPath)
 try {
     $entries = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    $forbiddenPathPattern = '(?i)(^|/)(portable_config|\.git|DECODIR)(/|$)|jpeg2000-thread-cache\.json$|\.(pdb|map|log|tmp|bak|zip|7z|rar|dmp|lib|a|o|obj)$'
     foreach ($entry in $zip.Entries) {
         if (-not $entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal) -or
             $entry.FullName.Contains('\') -or $entry.FullName -match '(^|/)\.\.?(/|$)') {
             throw "Unexpected release ZIP entry path: $($entry.FullName)"
+        }
+        $relPath = $entry.FullName.Substring($prefix.Length)
+        if ($relPath -and $relPath -match $forbiddenPathPattern) {
+            throw "Forbidden release ZIP entry: $($entry.FullName)"
+        }
+        if ($relPath -match '\.(exe|dll|lua)$' -and $entry.Length -eq 0) {
+            throw "Zero-byte release ZIP binary or script: $($entry.FullName)"
         }
         if ($entries.ContainsKey($entry.FullName)) {
             throw "Duplicate release ZIP entry: $($entry.FullName)"
@@ -135,6 +143,21 @@ try {
         }
         $checked++
     }
+    $avcodecEntry = $entries[$prefix + 'avcodec-63.dll']
+    $avcodecStream = $avcodecEntry.Open()
+    $avcodecMem = [IO.MemoryStream]::new()
+    try {
+        $avcodecStream.CopyTo($avcodecMem)
+        $avcodecText = [Text.Encoding]::GetEncoding(28591).GetString($avcodecMem.ToArray())
+        if ($avcodecText.Contains('NVJ2K_FAULT_INJECTION') -or $avcodecText.Contains('NVJ2K_FI:')) {
+            throw 'ZIP avcodec-63.dll contains fault-injection markers.'
+        }
+    } finally {
+        $avcodecMem.Dispose()
+        $avcodecStream.Dispose()
+    }
+    $checked++
+
     Write-Output "PASS: $checked ZIP payload comparisons match current build, source and portable player; configuration verified."
 } finally {
     $zip.Dispose()

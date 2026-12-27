@@ -68,17 +68,35 @@ if (-not (Test-Path -LiteralPath (Join-Path $mirror '.git'))) {
     throw "Release mirror repository metadata is missing: $mirror"
 }
 
-foreach ($name in @('ac4_parser.c','ac4dec.c','ac4dec_data.h','av2_parser.c',
-                    'kbdwin.h','libdav2d.c','libvvdec.c','nvjpeg2kdec.c',
-                    'nvjpeg2k_loader.h','nvjpeg2k_pack.h')) {
+$expectedSrcNames = @('ac4_parser.c','ac4dec.c','ac4dec_data.h','av2_parser.c',
+                      'kbdwin.h','libdav2d.c','libvvdec.c','nvjpeg2kdec.c',
+                      'nvjpeg2k_loader.h','nvjpeg2k_pack.h')
+foreach ($name in $expectedSrcNames) {
     Assert-SameText (Join-Path $ffmpeg "libavcodec\$name") (Join-Path $mirror "src\$name")
 }
-foreach ($name in @('ffmpeg-9.0.2-nvjpeg2k.patch','ffmpeg-9.0.2-ac4.patch',
-                    'ffmpeg-9.0.2-libdav2d.patch','mpv-0.42.0-libvvdec-priority.patch',
-                    'mpv-0.42.0-nvjpeg2k-zero-copy.patch','mpv-0.42.0-nvapi-power-profile.patch',
-                    'mpv-0.42.0-av2.patch',
-                    'mpv-0.42.0-cuda-d3d11-interop.patch')) {
+$extraMirrorSrc = @(Get-ChildItem -LiteralPath (Join-Path $mirror 'src') -File |
+    Where-Object { $_.Name -notin $expectedSrcNames })
+if ($extraMirrorSrc.Count -gt 0) {
+    throw "Mirror src/ contains unexpected file(s): $(($extraMirrorSrc | ForEach-Object Name) -join ', ')"
+}
+$sharedPatchNames = @('ffmpeg-9.0.2-nvjpeg2k.patch','ffmpeg-9.0.2-ac4.patch',
+                      'ffmpeg-9.0.2-libdav2d.patch','mpv-0.42.0-libvvdec-priority.patch',
+                      'mpv-0.42.0-nvjpeg2k-zero-copy.patch','mpv-0.42.0-nvapi-power-profile.patch',
+                      'mpv-0.42.0-av2.patch',
+                      'mpv-0.42.0-cuda-d3d11-interop.patch')
+foreach ($name in $sharedPatchNames) {
     Assert-SameText (Join-Path $ProjectRoot "patches\$name") (Join-Path $mirror "patches\$name")
+}
+$extraRootPatches = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'patches') -Filter '*.patch' -File |
+    Where-Object { $_.Name -notin $sharedPatchNames })
+if ($extraRootPatches.Count -gt 0) {
+    throw "Root patches/ contains unexpected patch file(s): $(($extraRootPatches | ForEach-Object Name) -join ', ')"
+}
+$allowedMirrorPatches = $sharedPatchNames + @('ffmpeg-9.0.2-libvvdec.patch')
+$extraMirrorPatches = @(Get-ChildItem -LiteralPath (Join-Path $mirror 'patches') -Filter '*.patch' -File |
+    Where-Object { $_.Name -notin $allowedMirrorPatches })
+if ($extraMirrorPatches.Count -gt 0) {
+    throw "Mirror patches/ contains unexpected patch file(s): $(($extraMirrorPatches | ForEach-Object Name) -join ', ')"
 }
 
 # Reconstruct the JPEG 2000 patch from the clean checked-out source, without
@@ -158,7 +176,7 @@ foreach ($directory in @('agent', 'tests')) {
     if (-not (Test-Path -LiteralPath $workspaceDir -PathType Container)) {
         throw "Release source directory is missing: $workspaceDir"
     }
-    $extensions = if ($directory -eq 'agent') { @('.ps1', '.py') } else { @('.ps1', '.py', '.c', '.h', '.sh') }
+    $extensions = if ($directory -eq 'agent') { @('.ps1', '.py') } else { @('.ps1', '.py', '.c', '.h', '.sh', '.lua') }
     foreach ($file in @(Get-ChildItem -LiteralPath $workspaceDir -File | Where-Object { $_.Extension -in $extensions })) {
         Assert-SameText $file.FullName (Join-Path $mirror "$directory\$($file.Name)")
     }

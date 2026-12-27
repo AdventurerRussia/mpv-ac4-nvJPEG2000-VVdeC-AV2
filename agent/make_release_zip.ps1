@@ -232,7 +232,8 @@ $artifactCheck = Join-Path $PSScriptRoot 'check_release_artifacts.ps1'
     '-MpvPath' "$STAGE_DIR\$INNER_DIR\mpv.exe" `
     '-FfmpegPath' "$STAGE_DIR\$INNER_DIR\ffmpeg.exe" `
     '-FfprobePath' "$STAGE_DIR\$INNER_DIR\ffprobe.exe" `
-    '-RuntimeDirectory' "$STAGE_DIR\$INNER_DIR"
+    '-RuntimeDirectory' "$STAGE_DIR\$INNER_DIR" `
+    '-IsolatedRuntime'
 if ($LASTEXITCODE -ne 0) {
     throw 'The staged mpv/FFmpeg binaries do not match the versions documented for this release.'
 }

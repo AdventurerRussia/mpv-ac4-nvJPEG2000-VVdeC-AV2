@@ -14,7 +14,6 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $resultDir = Join-Path $resultRoot "T82-$stamp"
 $stdout = Join-Path $resultDir 't61.stdout.log'
 $stderr = Join-Path $resultDir 't61.stderr.log'
-$oldEap = $ErrorActionPreference
 
 if (-not (Test-Path -LiteralPath "$env:WINDIR\System32\nvcuda.dll")) {
     Write-Output 'T82 SKIP: NVIDIA CUDA driver runtime (nvcuda.dll) was not detected'
@@ -37,6 +36,9 @@ $text = @()
 if (Test-Path -LiteralPath $stdout) { $text += Get-Content -LiteralPath $stdout -Raw }
 if (Test-Path -LiteralPath $stderr) { $text += Get-Content -LiteralPath $stderr -Raw }
 $combined = $text -join "`n"
+if ($exitCode -ne 0) {
+    throw "T82 child T61 run exited with code $exitCode. See $stdout and $stderr."
+}
 $match = [regex]::Match($combined, '(?m)^T61 JSON:\s*(.+)$')
 if (-not $match.Success) {
     throw "T82 could not locate the T61 JSON report. See $stdout and $stderr."
@@ -103,8 +105,8 @@ $md -join "`n" | Set-Content -LiteralPath $mdPath -Encoding utf8
 Write-Output "T82 report: $mdPath"
 if ($observed) {
     Write-Output 'T82 PASS: allocator cleanup failure is recorded in close_ret; FFmpeg API exit remains 0 because avcodec_free_context ignores close return values.'
-    $global:LASTEXITCODE = 0
+    exit 0
 } else {
     Write-Output 'T82 FAIL: expected hidden allocator cleanup failure was not reproduced.'
-    $global:LASTEXITCODE = 1
+    exit 1
 }

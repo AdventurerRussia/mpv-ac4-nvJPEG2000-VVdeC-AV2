@@ -123,6 +123,15 @@ try {
     Check 'dirty mirror allowed during preparation' $true '' 'Snapshot'
     Check 'dirty mirror blocked at publication' $false 'Release mirror has uncommitted changes' 'Publish'
     Remove-Item -LiteralPath (Join-Path $mirror 'untracked.txt') -Force
+    [IO.File]::WriteAllText((Join-Path $mirror 'src\extra.c'), "stray`n")
+    Check 'extra mirror src file blocked' $false 'unexpected file' 'Snapshot'
+    Remove-Item -LiteralPath (Join-Path $mirror 'src\extra.c') -Force
+    [IO.File]::WriteAllText((Join-Path $fixture 'patches\extra.patch'), "stray`n")
+    Check 'extra root patch blocked' $false 'unexpected patch file' 'Snapshot'
+    Remove-Item -LiteralPath (Join-Path $fixture 'patches\extra.patch') -Force
+    [IO.File]::WriteAllText((Join-Path $fixture 'tests\extra_test.lua'), "-- unsynced\n")
+    Check 'unsynced lua test blocked' $false 'Required release input is missing' 'Snapshot'
+    Remove-Item -LiteralPath (Join-Path $fixture 'tests\extra_test.lua') -Force
     Check 'clean matching publication accepted' $true '' 'Publish'
 } finally {
     if (Test-Path -LiteralPath $fixture -PathType Container) {

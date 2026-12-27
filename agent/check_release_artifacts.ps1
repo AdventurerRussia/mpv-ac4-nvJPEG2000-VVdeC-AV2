@@ -10,7 +10,8 @@ param(
     [string]$FfprobePath,
     [Parameter(Mandatory = $true)]
     [string]$RuntimeDirectory,
-    [string]$NotesPath = ''
+    [string]$NotesPath = '',
+    [switch]$IsolatedRuntime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,16 +50,45 @@ if (-not $codecMatch.Success) {
 }
 $expectedCodecMajor = $codecMatch.Groups[1].Value
 
+function Assert-ValidPeX64 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Release binary is missing: $Path"
+    }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 512 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "Release binary is not a valid PE executable/DLL (bad MZ header): $Path"
+    }
+    $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($peOffset -lt 0 -or $peOffset + 6 -gt $bytes.Length) {
+        throw "Release binary has an invalid PE header offset: $Path"
+    }
+    if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or
+        $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
+        throw "Release binary is not a valid PE executable/DLL (bad PE signature): $Path"
+    }
+    $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+    if ($machine -ne 0x8664) {
+        throw ("Release binary is not x64 (machine=0x{0:X4}): {1}" -f $machine, $Path)
+    }
+}
+
 $pathEntries = @(
     (Split-Path -Parent $MpvPath),
     (Split-Path -Parent $FfmpegPath),
-    'R:\install\bin',
-    'R:\mpv-build-cuda-short',
-    'R:\msys64\ucrt64\bin'
-) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }
+    $RuntimeDirectory
+)
+if (-not $IsolatedRuntime) {
+    $pathEntries += @('R:\install\bin', 'R:\mpv-build-cuda-short', 'R:\msys64\ucrt64\bin')
+}
+$pathEntries = @($pathEntries | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
 $oldPath = $env:PATH
 try {
-    $env:PATH = (($pathEntries | Select-Object -Unique) -join ';') + ';' + $oldPath
+    if ($IsolatedRuntime) {
+        $env:PATH = (($pathEntries | Select-Object -Unique) -join ';') + ";$env:SystemRoot\System32;$env:SystemRoot"
+    } else {
+        $env:PATH = (($pathEntries | Select-Object -Unique) -join ';') + ';' + $oldPath
+    }
     $mpvOutput = @(& $MpvPath '--version' 2>&1 | ForEach-Object { $_.ToString() })
     $mpvExit = $LASTEXITCODE
     $ffmpegOutput = @(& $FfmpegPath '-hide_banner' '-version' 2>&1 | ForEach-Object { $_.ToString() })
@@ -110,15 +140,19 @@ $coreFfmpegDlls = @(
     'avcodec-63.dll', 'avdevice-63.dll', 'avfilter-12.dll', 'avformat-63.dll',
     'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll'
 )
+foreach ($binaryPath in @($MpvPath, $FfmpegPath, $FfprobePath)) {
+    Assert-ValidPeX64 -Path $binaryPath
+}
+foreach ($extraDll in @('libvvdec.dll', 'nvjpeg2k_0.dll')) {
+    Assert-ValidPeX64 -Path (Join-Path $RuntimeDirectory $extraDll)
+}
 foreach ($dllName in $coreFfmpegDlls) {
     $dllPath = Join-Path $RuntimeDirectory $dllName
-    if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
-        throw "Release FFmpeg runtime is incomplete: missing $dllPath"
-    }
+    Assert-ValidPeX64 -Path $dllPath
     $productVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($dllPath).ProductVersion
     if ($productVersion -ne $expectedFfmpeg) {
         throw "FFmpeg DLL version mismatch: $dllName reports '$productVersion'; release expects '$expectedFfmpeg'."
     }
 }
 
-Write-Host "PASS: mpv $expectedMpv, FFmpeg/FFprobe $expectedFfmpeg, and all seven FFmpeg DLLs match the v$Version release notes." -ForegroundColor Green
+Write-Host "PASS: mpv $expectedMpv, FFmpeg/FFprobe $expectedFfmpeg, and all core x64 PE binaries/DLLs match the v$Version release notes." -ForegroundColor Green

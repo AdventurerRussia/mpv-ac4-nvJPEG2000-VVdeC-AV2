@@ -81,7 +81,6 @@ try {
 
     $report = [ordered]@{
         Test = 'T78'
-        Version = '3.2.7'
         CapturedAt = [DateTimeOffset]::Now.ToString('o')
         Input = $sample
         Frames = $frames

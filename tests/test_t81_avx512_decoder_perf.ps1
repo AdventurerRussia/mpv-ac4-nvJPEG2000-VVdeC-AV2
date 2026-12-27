@@ -21,11 +21,13 @@ $oldPath = $env:PATH
 
 function Ensure-Fixture {
     if (Test-Path -LiteralPath $fixture -PathType Leaf) { return }
+    New-Item -ItemType Directory -Path $ResultRoot -Force | Out-Null
     $generator = Join-Path $root 'tmp\make_t81_fixture.py'
-    @'
+    $rawEscaped = $raw.Replace('\', '\\')
+    @"
 from pathlib import Path
 w, h, comps, depth = 1920, 1080, 3, 9
-out = Path(r'R:\tests\results\jpeg2000_simd\fixture_9bit.rawl')
+out = Path('$rawEscaped')
 state = 0x12345678
 with out.open('wb') as stream:
     for component in range(comps):
@@ -36,21 +38,28 @@ with out.open('wb') as stream:
             plane[index * 2] = value & 0xff
             plane[index * 2 + 1] = value >> 8
         stream.write(plane)
-'@ | Set-Content -LiteralPath $generator -Encoding UTF8
-    & $python $generator
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $raw -PathType Leaf)) {
-        throw 'T81 could not generate the 9-bit planar fixture.'
-    }
-    & $compress -i $raw -o $fixture -F '1920,1080,3,9,u' -n 5 -mct 0 | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fixture -PathType Leaf)) {
-        throw 'T81 could not encode the 9-bit JPEG 2000 fixture.'
+"@ | Set-Content -LiteralPath $generator -Encoding UTF8
+    try {
+        & $python $generator
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $raw -PathType Leaf)) {
+            throw 'T81 could not generate the 9-bit planar fixture.'
+        }
+        & $compress -i $raw -o $fixture -F '1920,1080,3,9,u' -n 5 -mct 0 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fixture -PathType Leaf)) {
+            throw 'T81 could not encode the 9-bit JPEG 2000 fixture.'
+        }
+    } finally {
+        Remove-Item -LiteralPath $generator -Force -ErrorAction SilentlyContinue
     }
 }
 
 function Get-Median {
     param([double[]]$Values)
     $ordered = @($Values | Sort-Object)
-    return [double]$ordered[[int]($ordered.Count / 2)]
+    if (-not $ordered.Count) { return [double]::NaN }
+    if (($ordered.Count % 2) -eq 1) { return [double]$ordered[[int][math]::Floor($ordered.Count / 2)] }
+    $mid = [int]($ordered.Count / 2)
+    return ([double]$ordered[$mid - 1] + [double]$ordered[$mid]) / 2.0
 }
 
 function Invoke-Decode {
@@ -101,6 +110,7 @@ function Invoke-Decode {
 
 try {
     New-Item -ItemType Directory -Path $ResultRoot -Force | Out-Null
+    Ensure-Fixture
     foreach ($mode in @('avx2', 'avx512')) {
         [void](Invoke-Decode -Mode $mode -Run 0 -Warmup)
         for ($run = 1; $run -le $Runs; $run++) {
