@@ -151,6 +151,15 @@ if ($Version -and $Push) {
 
 Write-Host '=== Synchronizing release mirror ===' -ForegroundColor Cyan
 
+$releaseNotesSync = Join-Path $PSScriptRoot 'sync_release_notes.ps1'
+if (Test-Path -LiteralPath $releaseNotesSync) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $releaseNotesSync `
+        -ProjectRoot $projectRoot -MirrorRoot $mirrorRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "Release note synchronization failed with exit code $LASTEXITCODE."
+    }
+}
+
 if (-not $SkipPatchSync) {
     $patchSync = Join-Path $PSScriptRoot 'update_nvjpeg_patch.ps1'
     if (Test-Path -LiteralPath $patchSync) {
@@ -189,6 +198,7 @@ $filesToSync = @(
     'agent/prepare_release.ps1',
     'agent/sync_release_repo.ps1',
     'agent/create_github_release.ps1',
+    'agent/sync_release_notes.ps1',
     'agent/build_and_test.ps1',
     'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',
@@ -248,6 +258,10 @@ if (-not ($testSourceFiles -contains 'tests/test_t63_jp2_resolution.c') -or
 }
 $filesToSync = @($filesToSync + $testSourceFiles + $helperSourceFiles + 'tests/audit/findings.json' |
     Select-Object -Unique)
+$releaseNoteFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'docs\releases') -Filter 'release_notes_*.md' -File |
+    Where-Object { $_.Name -match '^release_notes_\d+\.\d+\.\d+\.md$' } |
+    ForEach-Object { 'docs/releases/' + $_.Name })
+$filesToSync = @($filesToSync + $releaseNoteFiles | Select-Object -Unique)
 
 foreach ($relativePath in $filesToSync) {
     # The portable player folder is the current source of the GUI-updated
@@ -340,6 +354,7 @@ $stagePaths = @(
     'agent/prepare_release.ps1',
     'agent/sync_release_repo.ps1',
     'agent/create_github_release.ps1',
+    'agent/sync_release_notes.ps1',
     'agent/build_and_test.ps1',
     'agent/run_all_tests.ps1',
     'agent/verify_runtime_dlls.ps1',

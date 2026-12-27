@@ -8,6 +8,7 @@ param(
     [switch]$Draft,
     [switch]$Prerelease,
     [switch]$Overwrite,
+    [switch]$SkipReleaseNotesSync,
     [switch]$DryRun
 )
 
@@ -190,6 +191,21 @@ $payloadObject = @{
     target_commitish = $targetCommitish
 }
 $payload = $payloadObject | ConvertTo-Json -Depth 4
+
+if (-not $DryRun -and -not $SkipReleaseNotesSync) {
+    $notesSync = Join-Path $PSScriptRoot 'sync_release_notes.ps1'
+    if (Test-Path -LiteralPath $notesSync) {
+        & (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $notesSync `
+            -ProjectRoot $projectRoot -MirrorRoot (Join-Path $projectRoot 'mpv-ac4-repo') `
+            -Repo $Repo -PushGitHub
+        if ($LASTEXITCODE -ne 0) {
+            throw 'GitHub publication blocked: release note synchronization failed.'
+        }
+        $bodyText = [System.IO.File]::ReadAllText($NotesPath, [System.Text.Encoding]::UTF8)
+        $payloadObject.body = $bodyText
+        $payload = $payloadObject | ConvertTo-Json -Depth 4
+    }
+}
 
 Write-Host '=== GitHub release upload plan ===' -ForegroundColor Cyan
 Write-Host ("Repository: {0}" -f $Repo)
