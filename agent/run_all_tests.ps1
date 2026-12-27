@@ -122,6 +122,8 @@ $integrationMap = @{
     'T82' = 'test_t82_decoder_close_error'
     'T86' = 'test_t86_cuda_d3d11_audit_330'
     'T77' = 'test_t77_threaded_sysmem_sync'
+    'T88' = 'test_t88_hwdec_profile'
+    'T89' = 'test_t89_hwdec_profile_runtime'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -265,6 +267,7 @@ $cpuParallelTests = @(
     'test_t60_parser_fuzz', 'test_t27_mpvs_patch_chain',
     'test_t59_abi_vs_sdk', 'test_t29_nonwindows_options', 'test_t73_av2_patch_separation',
     'test_t74_patch_separation',
+    'test_t88_hwdec_profile',
     'test_t31_cuda_d3d11_audit',
     'test_t86_cuda_d3d11_audit_330'
 )
@@ -274,10 +277,12 @@ $integrationTests = @(
     'test_t59_abi_vs_sdk', 'test_t62_rgb_bt709_auto', 'test_t67_ffmpeg_patch_chain', 'test_t68_release_guards',
     'test_t60_parser_fuzz',
     'test_t25_cuda_d3d11_interop', 'test_t26_d3d11va_fallback',
+    'test_t89_hwdec_profile_runtime',
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
     'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects', 'test_t72_cuda_d3d11_xyz12',
     'test_t73_av2_patch_separation', 'test_t74_patch_separation',
+    'test_t88_hwdec_profile',
     'test_t78_sysmem_pinned_planes',
     'test_t77_threaded_sysmem_sync',
     'test_t86_cuda_d3d11_audit_330'

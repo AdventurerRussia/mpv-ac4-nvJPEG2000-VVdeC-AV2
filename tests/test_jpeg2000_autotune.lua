@@ -3,9 +3,27 @@ local source_path = assert(arg[1])
 local cache_path = "test-cache.json"
 local current_threads = 7
 local current_pause = false
+local event_handlers = {}
+local periodic_timers = {}
+local nvidia_sample_calls = 0
+local osd_update_calls = 0
+local osd_text_messages = {}
+local current_properties = {
+    hwdec = "d3d11va",
+    ["gpu-api"] = "d3d11",
+    ["gpu-context"] = "d3d11",
+}
 local pause_set_calls = 0
 local mp = {
-    get_property = function(_, default) return default end,
+    get_property = function(name, default)
+        if current_properties[name] ~= nil then return current_properties[name] end
+        return default
+    end,
+    set_property = function(name, value)
+        if current_properties[name] == nil then return false, "unknown property" end
+        current_properties[name] = value
+        return true
+    end,
     get_property_bool = function(name, default)
         if name == "pause" then return current_pause end
         return default
@@ -20,14 +38,62 @@ local mp = {
         end
         return false, "unknown property"
     end,
-    register_event = function() end,
+    register_event = function(name, callback) event_handlers[name] = callback end,
     add_hook = function() end,
     add_key_binding = function() end,
-    osd_message = function() end,
+    osd_message = function(text)
+        osd_update_calls = osd_update_calls + 1
+        if text and text ~= "" then osd_text_messages[#osd_text_messages + 1] = tostring(text) end
+    end,
     get_time = function() return 0 end,
     add_timeout = function() return {kill = function() end} end,
+    add_periodic_timer = function(interval, callback)
+        local timer = {
+            interval = interval,
+            callback = callback,
+            killed = false,
+        }
+        function timer:kill() self.killed = true end
+        periodic_timers[#periodic_timers + 1] = timer
+        return timer
+    end,
+    command_native = function(request)
+        if type(request) == "table" and request._name == "subprocess" then
+            local args = request.args or {}
+            local function has_arg(fragment)
+                for _, value in ipairs(args) do
+                    if tostring(value):find(fragment, 1, true) then return true end
+                end
+                return false
+            end
+            if has_arg("show_entries") then
+                return {status = 0, stdout = "jpeg2000\n", stderr = ""}
+            end
+            if has_arg("query-gpu=utilization") then
+                nvidia_sample_calls = nvidia_sample_calls + 1
+                return {
+                    status = 0,
+                    stdout = "42, 70.0, 220.0, 1234, 12288, 55\n",
+                    stderr = "",
+                }
+            end
+            return {
+                status = 0,
+                stdout = "",
+                stderr = "",
+            }
+        end
+        if type(request) == "table" and request[1] == "expand-path" then
+            return request[2]
+        end
+        return nil
+    end,
 }
 local utils = {
+    join_path = function(first, second)
+        if not first or first == "" then return second end
+        return tostring(first) .. "/" .. tostring(second)
+    end,
     format_json = function() return "valid" end,
     parse_json = function(raw)
         if raw == "valid" then return {version = 7, entries = {}} end
@@ -47,6 +113,8 @@ local exported = [[
 return {
     save_cache = save_cache, read_cache_file = read_cache_file,
     apply_threads = apply_threads, restore_override = restore_override,
+    select_jpeg2000_cuda = select_jpeg2000_cuda,
+    restore_jpeg2000_cuda_options = restore_jpeg2000_cuda_options,
     pause_for_probe = pause_for_probe, restore_probe_pause = restore_probe_pause,
     pause_state = pause_state,
     update_zero_copy_report = update_zero_copy_report,
@@ -54,6 +122,12 @@ return {
     capture_power_profile_log = capture_power_profile_log,
     power_profile = function() return power_profile end,
     parse_stream = parse_stream,
+    finish_report = finish_report,
+    hide_report = hide_report,
+    detect_video_path = detect_video_path,
+    start_gpu_monitor = start_gpu_monitor,
+    stop_gpu_monitor = stop_gpu_monitor,
+    gpu_monitor = function() return gpu_monitor end,
 }
 ]]
 local chunk = assert(loadstring(source .. "\n" .. exported, "@" .. source_path))
@@ -63,6 +137,12 @@ local backup = cache_path .. ".bak"
 local files = {}
 local original_open, original_rename, original_remove = io.open, os.rename, os.remove
 io.open = function(path, mode)
+    if tostring(path):lower():match("nvidia%-smi%.exe$") and mode == "rb" then
+        return {close = function() return true end}
+    end
+    if tostring(path):lower():match("ffprobe%.exe$") and mode == "rb" then
+        return {close = function() return true end}
+    end
     if mode == "rb" then
         if not files[path] then return nil, "missing" end
         return {read = function() return files[path] end, close = function() return true end}
@@ -125,6 +205,21 @@ api.restore_override(); assert(current_threads == 6, "user setting overwritten")
 assert(api.apply_threads(4, "test")); api.restore_override()
 assert(current_threads == 6, "original setting not restored")
 
+assert(api.select_jpeg2000_cuda(), "JPEG 2000 CUDA selection failed")
+assert(current_properties.hwdec == "nvdec", "JPEG 2000 did not select nvdec")
+assert(current_properties["gpu-api"] == "d3d11", "JPEG 2000 changed gpu-api")
+assert(current_properties["gpu-context"] == "d3d11", "JPEG 2000 changed gpu-context")
+api.restore_jpeg2000_cuda_options()
+assert(current_properties.hwdec == "d3d11va", "JPEG 2000 hwdec was not restored")
+
+assert(api.select_jpeg2000_cuda(), "JPEG 2000 CUDA selection failed on second run")
+current_properties.hwdec = "no" -- simulate an explicit user change
+api.restore_jpeg2000_cuda_options()
+assert(current_properties.hwdec == "no", "user hwdec change was overwritten")
+assert(current_properties["gpu-api"] == "d3d11", "unchanged gpu-api was not restored")
+assert(current_properties["gpu-context"] == "d3d11", "unchanged gpu-context was not restored")
+current_properties.hwdec = "d3d11va"
+
 assert(not api.pause_state(), "test playback should start unpaused")
 api.pause_for_probe()
 assert(api.pause_state(), "thread probe did not pause playback")
@@ -149,5 +244,58 @@ local stream, reason = api.parse_stream("no-codec")
 assert(not stream and not reason, "incomplete metadata was treated as a definite codec")
 stream, reason = api.parse_stream("h264")
 assert(not stream and reason == "codec is h264", "non-JPEG 2000 codec was not classified")
+
+-- JPEG 2000 classification must pause playback immediately, before the
+-- asynchronous metadata/probe work begins.
+current_pause = false
+current_properties.hwdec = "d3d11va"
+api.detect_video_path("sample.mkv")
+assert(current_properties.hwdec == "nvdec", "JPEG 2000 early detection did not select CUDA")
+assert(api.pause_state(), "JPEG 2000 early detection did not pause immediately")
+api.restore_probe_pause()
+api.restore_jpeg2000_cuda_options()
+assert(not api.pause_state(), "early JPEG 2000 pause was not restored")
+
+local osd_messages_before_cache = #osd_text_messages
+assert(api.apply_threads(8, "cache"), "cached thread selection failed")
+assert(#osd_text_messages == osd_messages_before_cache,
+    "cached JPEG 2000 startup displayed the GPU thread OSD message")
+api.restore_override()
+
+-- Telemetry runs once per second only while the GUI is visible. Completing a
+-- probe hides the GUI and stops the timer; an already queued callback must not
+-- take another hardware sample.
+state.path = "sample.mkv"
+state.stream = {width = 1920, height = 1080, pix_fmt = "gbrp12le", bits = 12}
+state.mode = "running"
+state.visible = true
+state.selected_source = "probe"
+state.summary_logged = true
+state.telemetry = nil
+api.start_gpu_monitor()
+local monitor = api.gpu_monitor()
+assert(monitor.timer, "telemetry timer was not started while GUI was visible")
+assert(monitor.timer.interval == 1.0, "telemetry interval is not one second")
+assert(monitor.samples == 1 and nvidia_sample_calls == 1, "initial telemetry sample missing")
+assert(state.telemetry == monitor and monitor.current.utilization == 42,
+    "GUI report did not receive live telemetry")
+local timer = monitor.timer
+timer.callback()
+assert(monitor.samples == 2 and nvidia_sample_calls == 2,
+    "telemetry did not poll on the periodic callback")
+assert(osd_update_calls > 0, "telemetry sample did not refresh the GUI report")
+state.mode = "complete"
+api.finish_report()
+assert(not state.visible, "GUI report remained visible after measurements")
+assert(timer.killed and monitor.timer == nil, "telemetry timer remained active after measurements")
+local samples_after_finish = monitor.samples
+timer.callback()
+assert(monitor.samples == samples_after_finish and nvidia_sample_calls == 2,
+    "hidden GUI continued sampling telemetry")
+assert(event_handlers["end-file"], "end-file cleanup handler is missing")
+event_handlers["end-file"]()
+assert(monitor.timer == nil, "telemetry monitor was not reset at file end")
+assert(event_handlers["start-file"], "start-file cleanup handler is missing")
+event_handlers["start-file"]()
 io.open, os.rename, os.remove = original_open, original_rename, original_remove
 print("jpeg2000 autotune focused regressions: PASS")

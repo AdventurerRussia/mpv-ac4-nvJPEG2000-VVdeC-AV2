@@ -68,19 +68,19 @@ New-Item -ItemType Directory -Path "$STAGE_DIR\$INNER_DIR" | Out-Null
 }
 
 # Keep the portable archive's mpv.conf clean and self-contained while using a
-# single Windows GPU path: CUDA/NVDEC first on NVIDIA, then D3D11VA on AMD or
-# when CUDA cannot initialize. JPEG 2000 keeps its NVIDIA decoder first and
-# falls back to FFmpeg's regular jpeg2000 decoder on non-NVIDIA systems.
+# single Windows GPU path: D3D11VA first for ordinary codecs, then CUDA/NVDEC
+# for codecs whose FFmpeg hardware config is CUDA-only. JPEG 2000 therefore
+# keeps its NVIDIA decoder path while ordinary video uses D3D11VA by default.
 # mpv automatically scans the executable-directory scripts folder, so the
 # reviewed autotuner must not also be listed with script= (that would load it
 # twice).
 @'
-# Automatic NVIDIA/AMD hardware path. No launcher is required.
+# D3D11VA-first Windows hardware path; CUDA-only JPEG 2000 selects NVDEC.
 vd=jpeg2000_nvjpeg
 # Color hint for raw JPEG 2000 without JP2 color metadata: auto, container, or rgb.
 # Keep this off globally; vd-lavc-o is forwarded to every FFmpeg decoder.
 # vd-lavc-o=jp2_yuv_hint=auto
-hwdec=nvdec,d3d11va
+hwdec=d3d11va,nvdec
 hwdec-codecs=all
 vo=gpu-next
 gpu-api=d3d11
@@ -292,14 +292,14 @@ else {
 }
 
 $mpvConf = Get-Content "$STAGE_DIR\$INNER_DIR\mpv\mpv.conf" -Raw
-foreach ($required in 'vd=jpeg2000_nvjpeg', 'hwdec=nvdec,d3d11va', 'hwdec-codecs=all',
+foreach ($required in 'vd=jpeg2000_nvjpeg', 'hwdec=d3d11va,nvdec', 'hwdec-codecs=all',
                          'vo=gpu-next', 'gpu-api=d3d11', 'gpu-context=d3d11',
                          'nvapi-power=auto') {
     if ($mpvConf -notmatch [regex]::Escape($required)) {
         throw "Required setting missing from mpv.conf: $required"
     }
 }
-Write-Host "  OK: mpv.conf contains automatic NVIDIA CUDA / AMD D3D11VA defaults; executable-directory scripts are auto-loaded"
+Write-Host "  OK: mpv.conf contains D3D11VA-first defaults with CUDA fallback; executable-directory scripts are auto-loaded"
 
 # Check the DLLs that are required for a clean portable Windows launch.
 $dllNames = (Get-ChildItem "$STAGE_DIR\$INNER_DIR\*.dll" -Force).Name

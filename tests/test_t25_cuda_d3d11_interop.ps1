@@ -47,7 +47,7 @@ try {
         '--load-scripts=no',
         '--vo=gpu-next',
         '--gpu-api=d3d11',
-        '--hwdec=nvdec,d3d11va',
+        '--hwdec=d3d11va,nvdec',
         '--hwdec-codecs=all',
         '--vd=jpeg2000_nvjpeg',
         '--ao=null',

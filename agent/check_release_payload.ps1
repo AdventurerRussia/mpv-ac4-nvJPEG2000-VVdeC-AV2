@@ -110,7 +110,7 @@ try {
     if (-not $entries.ContainsKey($configName)) { throw 'ZIP is missing mpv/mpv.conf' }
     $reader = [IO.StreamReader]::new($entries[$configName].Open())
     try { $config = $reader.ReadToEnd() } finally { $reader.Dispose() }
-    $requiredSettings = @('vd=jpeg2000_nvjpeg', 'hwdec=nvdec,d3d11va',
+    $requiredSettings = @('vd=jpeg2000_nvjpeg', 'hwdec=d3d11va,nvdec',
                           'hwdec-codecs=all', 'vo=gpu-next', 'gpu-api=d3d11',
                           'gpu-context=d3d11', 'nvapi-power=auto')
     $activeSettings = @($config -split "`r?`n" | ForEach-Object { $_.Trim() } |

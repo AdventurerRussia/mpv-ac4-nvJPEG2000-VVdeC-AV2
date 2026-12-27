@@ -97,7 +97,7 @@ function Invoke-PlayerSmoke {
     if ($PlayerGpu) {
         $arguments = @(
             '--vo=gpu-next', '--gpu-api=d3d11', '--gpu-context=d3d11',
-            '--hwdec=nvdec,d3d11va', '--hwdec-codecs=all', '--window-minimized=yes'
+            '--hwdec=d3d11va,nvdec', '--hwdec-codecs=all', '--window-minimized=yes'
         ) + $arguments
     } else {
         $arguments = @('--vo=null', '--hwdec=no') + $arguments

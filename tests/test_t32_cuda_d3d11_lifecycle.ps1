@@ -63,7 +63,7 @@ function Invoke-Player([string]$Name, [string[]]$ExtraArgs, [string[]]$Files, [s
     $arguments = @(
         '--no-config', '--load-scripts=no',
         '--vo=gpu-next', '--gpu-api=d3d11',
-        '--hwdec=nvdec,d3d11va', '--hwdec-codecs=all',
+        '--hwdec=d3d11va,nvdec', '--hwdec-codecs=all',
         '--vd=jpeg2000_nvjpeg', '--ao=null', '--audio=no',
         '--window-minimized=yes', '--osc=no', '--input-terminal=no',
         '--keep-open=no', '--idle=no', "--end=$Seconds", '--msg-level=all=v,vo/gpu-next/cuda=trace',

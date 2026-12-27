@@ -9,9 +9,12 @@
 -- GPU/driver and decoder toolchain so similar videos reuse the tuned thread
 -- count immediately without storing file paths.
 -- During a probe it shows an ASS report with progress, zero-copy evidence and
--- sampled NVIDIA utilization/power telemetry.
+-- sampled NVIDIA utilization/power telemetry. The report closes after the
+-- probe and polling resumes only if the user reopens it with F1.
 -- For local ProRes files it selects mpv's Vulkan Video decoder before the
 -- decoder is created, then restores the configured D3D11 options at file end.
+-- JPEG 2000 files select the CUDA decoder before the decoder is created, even
+-- when the general profile prefers D3D11VA for ordinary codecs.
 
 local mp = require "mp"
 local msg = require "mp.msg"
@@ -54,6 +57,7 @@ local tool_cache = {}
 local tool_cache_time = {}
 local stream_cache = {}
 local prores_saved_options
+local jpeg2000_saved_options
 local report_overlay
 local report_hide_timer
 local power_profile_log_capture_available = false
@@ -91,12 +95,17 @@ local report_state = {
 }
 local gpu_monitor = {
     timer = nil,
+    sampling = false,
+    active = false,
     available = false,
     samples = 0,
     current = nil,
     peak = nil,
 }
 local update_report
+local telemetry_mode_active
+local ensure_gpu_monitor
+local stop_gpu_monitor
 local hide_report
 
 local function source_directory()
@@ -997,6 +1006,9 @@ hide_report = function()
     stop_timer(report_hide_timer)
     report_hide_timer = nil
     report_state.visible = false
+    if stop_gpu_monitor then
+        stop_gpu_monitor(false)
+    end
     if report_overlay then
         report_overlay.data = ""
         report_overlay:update()
@@ -1005,35 +1017,11 @@ hide_report = function()
     end
 end
 
-local function copy_values(values)
-    if not values then
-        return nil
-    end
-    local copy = {}
-    for key, value in pairs(values) do
-        copy[key] = value
-    end
-    return copy
-end
-
 local function finish_report()
-    if report_state.telemetry == gpu_monitor then
-        report_state.telemetry = {
-            samples = gpu_monitor.samples,
-            current = copy_values(gpu_monitor.current),
-            peak = copy_values(gpu_monitor.peak),
-        }
-    end
-    update_report()
-    if report_state.selected_source == "probe"
-        or report_state.selected_source == "partial-probe" then
-        stop_timer(report_hide_timer)
-        report_hide_timer = mp.add_timeout(5, function()
-            report_hide_timer = nil
-            if report_state.visible then
-                hide_report()
-            end
-        end)
+    -- Keep the last sample in the report for an optional F1 review, but hide
+    -- the GUI and stop all further hardware polling when the probe finishes.
+    if report_state.telemetry == nil or report_state.telemetry == gpu_monitor then
+        report_state.telemetry = gpu_monitor
     end
     if not report_state.summary_logged then
         report_state.summary_logged = true
@@ -1043,6 +1031,7 @@ local function finish_report()
             .. "; live-renderer-path=" .. report_renderer_text()
             .. "; telemetry=" .. report_gpu_text())
     end
+    hide_report()
 end
 
 mp.add_key_binding("F1", "jpeg2000-autotune-toggle-report", function()
@@ -1050,6 +1039,9 @@ mp.add_key_binding("F1", "jpeg2000-autotune-toggle-report", function()
         hide_report()
     elseif report_state.path ~= "" and report_state.mode ~= "idle" then
         report_state.visible = true
+        if telemetry_mode_active and telemetry_mode_active() then
+            ensure_gpu_monitor()
+        end
         update_report()
     end
 end)
@@ -1136,11 +1128,16 @@ local function parse_gpu_telemetry(stdout)
 end
 
 local function sample_gpu_telemetry()
+    if gpu_monitor.sampling or not report_state.visible then
+        return false
+    end
+
     local smi = find_tool("auto", "nvidia-smi.exe")
     if not smi then
         return false
     end
-    local result = mp.command_native({
+    gpu_monitor.sampling = true
+    local ok, result = pcall(mp.command_native, {
         _name = "subprocess",
         playback_only = false,
         capture_stdout = true,
@@ -1152,7 +1149,8 @@ local function sample_gpu_telemetry()
             "--format=csv,noheader,nounits",
         },
     })
-    if not result or result.status ~= 0 then
+    gpu_monitor.sampling = false
+    if not ok or not result or result.status ~= 0 then
         return false
     end
     local sample = parse_gpu_telemetry(result.stdout)
@@ -1176,29 +1174,50 @@ end
 local function reset_gpu_monitor()
     stop_timer(gpu_monitor.timer)
     gpu_monitor.timer = nil
+    gpu_monitor.sampling = false
+    gpu_monitor.active = false
     gpu_monitor.available = false
     gpu_monitor.samples = 0
     gpu_monitor.current = nil
     gpu_monitor.peak = nil
 end
 
-local function start_gpu_monitor()
-    reset_gpu_monitor()
+telemetry_mode_active = function()
+    return report_state.path ~= ""
+        and (report_state.mode == "running"
+            or report_state.mode == "complete"
+            or report_state.mode == "partial"
+            or report_state.mode == "fallback"
+            or report_state.mode == "cached")
+end
+
+ensure_gpu_monitor = function()
+    if not o.show_osd or not report_state.visible or gpu_monitor.timer then
+        return
+    end
+
+    gpu_monitor.active = true
     report_state.telemetry = gpu_monitor
     sample_gpu_telemetry()
     gpu_monitor.timer = mp.add_periodic_timer(1.0, function()
-        if report_state.mode == "running" then
+        if gpu_monitor.active and telemetry_mode_active() then
             sample_gpu_telemetry()
         end
     end)
 end
 
-local function stop_gpu_monitor(sample_final)
-    if sample_final and gpu_monitor.timer then
+local function start_gpu_monitor()
+    reset_gpu_monitor()
+    ensure_gpu_monitor()
+end
+
+stop_gpu_monitor = function(sample_final)
+    if sample_final and gpu_monitor.timer and not gpu_monitor.sampling then
         sample_gpu_telemetry()
     end
     stop_timer(gpu_monitor.timer)
     gpu_monitor.timer = nil
+    gpu_monitor.active = false
 end
 
 local function restore_override()
@@ -1317,7 +1336,7 @@ local function apply_threads(value, source)
     update_report()
 
     msg.info("jpeg2000-autotune: using " .. value .. " GPU decoder threads (" .. source .. ")")
-    if o.show_osd then
+    if o.show_osd and source ~= "cache" then
         if not report_state.visible then
             mp.osd_message("JPEG 2000 GPU threads: " .. value .. " (" .. source .. ")", 2)
         end
@@ -1773,18 +1792,76 @@ local function select_prores_vulkan()
     return true
 end
 
-local function detect_prores_vulkan(path)
-    if not o.enabled or not o.prores_vulkan then
+local jpeg2000_cuda_properties = {
+    {name = "hwdec", value = "nvdec"},
+    {name = "gpu-api", value = "d3d11"},
+    {name = "gpu-context", value = "d3d11"},
+}
+
+local function restore_jpeg2000_cuda_options()
+    local saved = jpeg2000_saved_options
+    if not saved then
         return
     end
+
+    for _, item in ipairs(jpeg2000_cuda_properties) do
+        local current = mp.get_property(item.name, "")
+        -- Preserve an explicit user change made while the JPEG 2000 file was
+        -- playing. Restore only options that still carry our override.
+        if current == item.value then
+            mp.set_property(item.name, saved[item.name])
+        else
+            msg.verbose("jpeg2000-cuda: keeping user change to " .. item.name)
+        end
+    end
+    msg.info("jpeg2000-cuda: restored the configured video options")
+    jpeg2000_saved_options = nil
+end
+
+local function select_jpeg2000_cuda()
+    if jpeg2000_saved_options then
+        return true
+    end
+
+    local saved = {}
+    for _, item in ipairs(jpeg2000_cuda_properties) do
+        saved[item.name] = mp.get_property(item.name, "")
+    end
+    jpeg2000_saved_options = saved
+
+    local failed = {}
+    for _, item in ipairs(jpeg2000_cuda_properties) do
+        mp.set_property(item.name, item.value)
+        if mp.get_property(item.name, "") ~= item.value then
+            failed[#failed + 1] = item.name
+        end
+    end
+
+    if #failed > 0 then
+        msg.warn("jpeg2000-cuda: could not set " .. table.concat(failed, ", "))
+        for _, item in ipairs(jpeg2000_cuda_properties) do
+            if mp.get_property(item.name, "") == item.value then
+                mp.set_property(item.name, saved[item.name])
+            end
+        end
+        jpeg2000_saved_options = nil
+        return false
+    end
+
+    msg.info("jpeg2000-cuda: selected CUDA JPEG 2000 path"
+        .. " (hwdec=nvdec, gpu-api=d3d11, gpu-context=d3d11)")
+    return true
+end
+
+local function probe_video_codec(path)
     if not path or path == "" or path:match("^%a[%w+.-]*://") then
-        return
+        return nil
     end
 
     local ffprobe = find_tool(o.ffprobe_path, "ffprobe.exe")
     if not ffprobe then
-        msg.verbose("prores-vulkan: bundled ffprobe is unavailable")
-        return
+        msg.verbose("video-path: bundled ffprobe is unavailable")
+        return nil
     end
 
     local result
@@ -1807,16 +1884,33 @@ local function detect_prores_vulkan(path)
         })
     end)
     if not ok then
-        msg.warn("prores-vulkan: ffprobe failed: " .. tostring(error_message))
-        return
+        msg.warn("video-path: ffprobe failed: " .. tostring(error_message))
+        return nil
     end
     if not result or result.status ~= 0 then
-        msg.verbose("prores-vulkan: ffprobe did not classify the file")
+        msg.verbose("video-path: ffprobe did not classify the file")
+        return nil
+    end
+
+    return trim(result.stdout):lower()
+end
+
+local function detect_video_path(path)
+    if not o.enabled then
         return
     end
 
-    local codec = trim(result.stdout):lower()
-    if codec ~= "prores" then
+    local codec = probe_video_codec(path)
+    if codec == "jpeg2000" then
+        if select_jpeg2000_cuda() then
+            -- Pause before decoder/VO initialization so the first frame is
+            -- not presented while the asynchronous profile probe is being
+            -- prepared.
+            pause_for_probe()
+        end
+        return
+    end
+    if codec ~= "prores" or not o.prores_vulkan then
         return
     end
 
@@ -1830,6 +1924,7 @@ local function finish_hook(hook, my_session)
     if active_hook ~= hook or my_session ~= session then
         return
     end
+    restore_probe_pause()
     active_hook = nil
     local was_deferred = active_hook_deferred
     active_hook_deferred = false
@@ -1845,7 +1940,6 @@ local function apply_fallback(hook, my_session, reason)
     if report_state.zero_copy ~= "confirmed" and report_state.zero_copy ~= "not-confirmed" then
         report_state.zero_copy = "unknown"
     end
-    stop_gpu_monitor(true)
     apply_threads(o.fallback_threads, "fallback")
     if report_state.visible then
         if report_state.progress_total <= 0 then
@@ -1995,6 +2089,8 @@ local function start_measurements(hook, my_session, path, stream, ffmpeg, key)
             report_state.progress_done = math.min(report_state.progress_total, completed_runs)
         end
         report_state.candidate = nil
+        -- Take one final sample while the panel is still visible, then stop
+        -- telemetry together with the completed GUI report.
         stop_gpu_monitor(true)
 
         local latest = load_cache(cache_file)
@@ -2203,6 +2299,15 @@ local function start_autotune(hook, my_session, path)
             finish_hook(hook, my_session)
             return
         end
+        -- A very short file can reach EOF while the metadata ffprobe is
+        -- still finishing. Do not start a new decoder probe after playback
+        -- has already ended; the next file gets a fresh session instead.
+        if mp.get_property_bool("eof-reached", false)
+            or mp.get_property_bool("idle-active", false) then
+            msg.verbose("jpeg2000-autotune: skipping probe because the file reached EOF")
+            finish_hook(hook, my_session)
+            return
+        end
 
         begin_report(path, stream)
         local ffmpeg = find_tool(o.ffmpeg_path, "ffmpeg.exe")
@@ -2350,6 +2455,7 @@ mp.register_event("start-file", function()
     restore_override()
     restore_probe_pause()
     restore_prores_vulkan_options()
+    restore_jpeg2000_cuda_options()
 end)
 
 mp.register_event("end-file", function()
@@ -2361,6 +2467,7 @@ mp.register_event("end-file", function()
     restore_override()
     restore_probe_pause()
     restore_prores_vulkan_options()
+    restore_jpeg2000_cuda_options()
 end)
 
 mp.register_event("shutdown", function()
@@ -2372,6 +2479,7 @@ mp.register_event("shutdown", function()
     restore_override()
     restore_probe_pause()
     restore_prores_vulkan_options()
+    restore_jpeg2000_cuda_options()
 end)
 
 -- mpv has not populated video-format yet at on_load. A short local ffprobe
@@ -2379,10 +2487,10 @@ end)
 -- Priority 10 runs before the JPEG 2000 tuning hook at priority 40.
 mp.add_hook("on_load", 10, function(hook)
     local ok, error_message = pcall(function()
-        detect_prores_vulkan(mp.get_property("path", ""))
+        detect_video_path(mp.get_property("path", ""))
     end)
     if not ok then
-        msg.warn("prores-vulkan: detection failed: " .. tostring(error_message))
+        msg.warn("video-path: detection failed: " .. tostring(error_message))
     end
 end)
 

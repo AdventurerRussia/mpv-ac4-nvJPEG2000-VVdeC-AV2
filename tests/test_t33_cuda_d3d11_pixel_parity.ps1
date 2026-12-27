@@ -121,7 +121,7 @@ function Invoke-Screenshot([string]$Name, [string[]]$ExtraArgs) {
 
 try {
     Invoke-Screenshot 'd3d11_cuda' @(
-        '--gpu-api=d3d11', '--hwdec=nvdec,d3d11va',
+        '--gpu-api=d3d11', '--hwdec=d3d11va,nvdec',
         '--hwdec-codecs=all', '--vd=jpeg2000_nvjpeg'
     )
     Invoke-Screenshot 'd3d11_software' @(

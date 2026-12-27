@@ -1,3 +1,5 @@
+**English** · [Русский](README.ru.md)
+
 # MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC & AV2 (Windows x64)
 
 [![Download](https://img.shields.io/badge/download-latest%20release-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/latest)
@@ -36,7 +38,7 @@ The upstream FFmpeg codebase provides AC-4 stream demuxing but does not include 
 
 ### NVIDIA nvJPEG2000
 
-The optional `jpeg2000_nvjpeg` decoder uses NVIDIA nvJPEG2000 and the CUDA driver API to decode supported JPEG 2000 streams on the GPU. The Windows portable profile selects it first with `--vd=jpeg2000_nvjpeg`; mpv then keeps the regular FFmpeg `jpeg2000` decoder as a fallback on AMD or when CUDA is unavailable. For video hardware acceleration the profile uses `--gpu-api=d3d11 --hwdec=nvdec,d3d11va`: NVIDIA tries CUDA/NVDEC first, while AMD falls through to D3D11VA without a launcher.
+The optional `jpeg2000_nvjpeg` decoder uses NVIDIA nvJPEG2000 and the CUDA driver API to decode supported JPEG 2000 streams on the GPU. The Windows portable profile selects it first with `--vd=jpeg2000_nvjpeg`; mpv then keeps the regular FFmpeg `jpeg2000` decoder as a fallback on AMD or when CUDA is unavailable. For video hardware acceleration the profile uses `--gpu-api=d3d11 --hwdec=d3d11va,nvdec`: ordinary codecs use D3D11VA first, while the CUDA-only JPEG 2000 hardware configuration automatically selects NVDEC without a launcher.
 
 The native mpv CUDA–D3D11 output path is provided by
 `patches/mpv-0.42.0-cuda-d3d11-interop.patch`. It maps shared D3D11 textures
@@ -61,9 +63,9 @@ The decoder preserves embedded JP2 ICC profiles and Digital Cinema XYZ color met
 
 #### JPEG 2000 thread autotuning
 
-The portable package automatically loads `scripts/jpeg2000_autotune.lua`. For eligible local JPEG 2000 files, it uses the bundled FFmpeg tools to probe GPU decoding with several thread counts, pauses playback while the first uncached measurement runs, applies a result to `hwdec-threads`, and can cache it in `mpv/jpeg2000-thread-cache.json` for similar stream and GPU profiles. The same reviewed script detects local ProRes before decoder initialization and temporarily selects mpv's Vulkan Video path (`hwdec=vulkan`, `gpu-api=vulkan`, `gpu-context=winvk`), restoring the configured options when playback ends. Press **F1** to show or hide the JPEG 2000 report, including probe results, decoder transfer evidence, live renderer status, NVAPI power-profile status and available NVIDIA telemetry. Probe transfer counters and live renderer status describe separate stages of playback.
+The portable package automatically loads `scripts/jpeg2000_autotune.lua`. Before decoder initialization it classifies local JPEG 2000 files and selects the CUDA/D3D11 path (`hwdec=nvdec`, `gpu-api=d3d11`, `gpu-context=d3d11`), then restores the configured profile at file end. For eligible local JPEG 2000 files, it uses the bundled FFmpeg tools to probe GPU decoding with several thread counts, pauses playback while the first uncached measurement runs, applies a result to `hwdec-threads`, and can cache it in `mpv/jpeg2000-thread-cache.json` for similar stream and GPU profiles. The same reviewed script detects local ProRes before decoder initialization and temporarily selects mpv's Vulkan Video path (`hwdec=vulkan`, `gpu-api=vulkan`, `gpu-context=winvk`), restoring the configured options when playback ends. Press **F1** to show or hide the JPEG 2000 report, including probe results, decoder transfer evidence, live renderer status, NVAPI power-profile status and available NVIDIA telemetry. Probe transfer counters and live renderer status describe separate stages of playback.
 
-Autotuning and ProRes detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. `nvidia-smi.exe` is optional and is used for telemetry. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
+Autotuning and codec-specific detection require the portable player's `ffmpeg.exe` and `ffprobe.exe`; without them the script leaves the configured options unchanged instead of selecting another copy from `PATH`. The `d3d11va,nvdec` list still lets mpv select the CUDA-only JPEG 2000 hardware configuration automatically when the early guard is unavailable. `nvidia-smi.exe` is optional and is used for telemetry. During an uncached JPEG 2000 probe the GUI samples NVIDIA hardware once per second. When the core thread tests finish, the report closes and sampling stops; pressing F1 later can show the last report and resume sampling while it is visible. Vulkan Video support remains dependent on the installed GPU driver; when the ProRes Vulkan decoder cannot initialize, mpv follows its normal software fallback. Set `prores_vulkan=no` in `script-opts/jpeg2000-autotune.conf` to disable the automatic ProRes switch. The script respects a manual thread-count change made during playback.
 
 #### ProRes Vulkan Video
 
@@ -265,7 +267,7 @@ All five mpv patches are ordinary unified diffs and apply in the order shown to 
 The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features (and
 `ffnvcodec` headers) to be enabled by the build configuration. The portable
 release configures `mpv/mpv.conf` with `vd=jpeg2000_nvjpeg`,
-`hwdec=nvdec,d3d11va`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`,
+`hwdec=d3d11va,nvdec`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`,
 `gpu-context=d3d11`, and `nvapi-power=auto`.
 
 ### 4. Build mpv

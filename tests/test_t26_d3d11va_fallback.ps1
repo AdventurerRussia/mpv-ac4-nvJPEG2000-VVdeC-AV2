@@ -74,7 +74,7 @@ try {
 
     $config = Get-Content -LiteralPath (Join-Path $stage 'mpv\mpv.conf') -Raw
     $globalConfig = ($config -split '(?m)^\s*\[[^\]\r\n]+\]\s*$', 2)[0]
-    $required = @{ 'gpu-api' = 'd3d11'; 'gpu-context' = 'd3d11'; hwdec = 'nvdec,d3d11va'; 'hwdec-codecs' = 'all' }
+    $required = @{ 'gpu-api' = 'd3d11'; 'gpu-context' = 'd3d11'; hwdec = 'd3d11va,nvdec'; 'hwdec-codecs' = 'all' }
     foreach ($key in $required.Keys) {
         $assignments = [regex]::Matches($globalConfig, ('(?m)^[ \t]*{0}[ \t]*=[ \t]*([^#\r\n]+)' -f [regex]::Escape($key)))
         if (-not $assignments.Count -or $assignments[$assignments.Count - 1].Groups[1].Value.Trim().Trim('"') -ne $required[$key]) {
@@ -82,9 +82,11 @@ try {
         }
     }
 
-    # Launch automatic and forced-D3D11VA checks concurrently.
+    # Launch the D3D11VA-first automatic profile and a forced-D3D11VA check
+    # concurrently. The automatic profile should select D3D11VA for H.264;
+    # CUDA-only decoders such as jpeg2000_nvjpeg use the later nvdec entry.
     $autoRun = Start-HiddenPlayback -LogName 'automatic-profile.log' -ExtraArguments @(
-        '--hwdec=nvdec,d3d11va',
+        '--hwdec=d3d11va,nvdec',
         '--hwdec-codecs=all'
     )
     $forcedRun = Start-HiddenPlayback -LogName 'forced-d3d11va.log' -ExtraArguments @(
@@ -94,9 +96,9 @@ try {
     $automatic = Complete-HiddenPlayback $autoRun
     Copy-Item -LiteralPath (Join-Path $stage 'automatic-profile.log') -Destination $autoLog -Force
     foreach ($pattern in 'Selected decoder: h264',
-                           'Trying hardware decoding via h264-(nvdec|d3d11va)',
-                           'Using hardware decoding \((nvdec|d3d11va)\)',
-                           'VO: \[gpu-next\][^\r\n]* (cuda|d3d11)\[nv12\]',
+                           'Trying hardware decoding via h264-d3d11va',
+                           'Using hardware decoding \(d3d11va\)',
+                           'VO: \[gpu-next\][^\r\n]* d3d11\[nv12\]',
                            'finished playback, success') {
         if ($automatic -notmatch $pattern) {
             throw "Automatic NVIDIA/AMD profile evidence is missing: $pattern"
@@ -116,20 +118,20 @@ try {
         }
     }
 
-    if ($automatic -match 'Using hardware decoding \(nvdec\)') {
-        $fallbackRun = Start-HiddenPlayback -LogName 'failed-nvdec.log' -ExtraArguments @(
-            '--hwdec=nvdec,d3d11va', '--hwdec-codecs=h264', '--cuda-decode-device=31'
-        )
-        $fallback = Complete-HiddenPlayback $fallbackRun
-        Copy-Item -LiteralPath (Join-Path $stage 'failed-nvdec.log') -Destination $resultsDir -Force
-        if ($fallback -notmatch 'CUDA_ERROR_INVALID_DEVICE' -or
-            $fallback -notmatch 'VO: \[gpu-next\][^\r\n]* d3d11\[nv12\]' -or
-            $fallback -notmatch 'finished playback, success') {
-            throw 'NVDEC device failure did not fall through to D3D11VA'
-        }
+    # Keep an explicit reverse-order fallback check as a regression for the
+    # case where a caller requests NVDEC first and CUDA rejects its device.
+    $fallbackRun = Start-HiddenPlayback -LogName 'failed-nvdec.log' -ExtraArguments @(
+        '--hwdec=nvdec,d3d11va', '--hwdec-codecs=h264', '--cuda-decode-device=31'
+    )
+    $fallback = Complete-HiddenPlayback $fallbackRun
+    Copy-Item -LiteralPath (Join-Path $stage 'failed-nvdec.log') -Destination $resultsDir -Force
+    if ($fallback -notmatch 'CUDA_ERROR_INVALID_DEVICE' -or
+        $fallback -notmatch 'VO: \[gpu-next\][^\r\n]* d3d11\[nv12\]' -or
+        $fallback -notmatch 'finished playback, success') {
+        throw 'Explicit NVDEC failure did not fall through to D3D11VA'
     }
 
-    Write-Output 'T26 PASS: ordered nvdec -> d3d11va profile and D3D11VA fallback playback verified'
+    Write-Output 'T26 PASS: ordered d3d11va -> nvdec profile, D3D11VA H.264 playback, and explicit NVDEC fallback verified'
     Write-Output "T26 logs: $autoLog; $forcedLog"
     exit 0
 }
