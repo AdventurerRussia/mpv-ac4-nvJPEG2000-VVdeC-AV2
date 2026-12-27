@@ -33,6 +33,8 @@
 
 static inline uint32_t nvjpeg2k_pack_mask(int prec)
 {
+    if (prec <= 0)
+        return 0;
     return prec >= 16 ? 0xFFFFu : ((1u << prec) - 1u);
 }
 
@@ -323,7 +325,14 @@ static inline int nvjpeg2k_pack_plane_data_nofence(uint8_t *dst, int dst_stride,
     const uint32_t mask = nvjpeg2k_pack_mask(prec);
     const int simd = nvjpeg2k_pack_simd_mode(cpu_flags);
 
-    if (shift >= 32 || shift <= -32)
+    if (!dst || !src || !width || !height ||
+        (bpp != 1 && bpp != 2) || (dst_b != 1 && dst_b != 2) ||
+        prec < 1 || prec > 16 || shift >= 32 || shift <= -32 ||
+        width > SIZE_MAX / (size_t)bpp || width > SIZE_MAX / (size_t)dst_b ||
+        dst_stride < 0 || (size_t)dst_stride < (size_t)width * dst_b ||
+        src_pitch < (size_t)width * bpp ||
+        (height > 1 && (src_pitch > SIZE_MAX / (height - 1) ||
+                        (size_t)dst_stride > SIZE_MAX / (height - 1))))
         return -1;
     if (shift == 0) {
         if (nvjpeg2k_copy_plane_nt_nofence(dst, (ptrdiff_t)dst_stride,
@@ -403,6 +412,17 @@ static inline int nvjpeg2k_pack_xyz12le(uint8_t *dst, int dst_stride,
                                         int cpu_flags)
 {
     const int simd = nvjpeg2k_pack_simd_mode(cpu_flags);
+
+    if (!dst || !src_r || !src_g || !src_b || !width || !height ||
+        width > SIZE_MAX / 6u || dst_stride < 0 ||
+        (size_t)dst_stride < (size_t)width * 6u ||
+        pitch_r < (size_t)width * 2u || pitch_g < (size_t)width * 2u ||
+        pitch_b < (size_t)width * 2u ||
+        (height > 1 && ((size_t)dst_stride > SIZE_MAX / (height - 1) ||
+                        pitch_r > SIZE_MAX / (height - 1) ||
+                        pitch_g > SIZE_MAX / (height - 1) ||
+                        pitch_b > SIZE_MAX / (height - 1))))
+        return -1;
 
     for (uint32_t y = 0; y < height; y++) {
         uint16_t *d = (uint16_t *)(dst + (size_t)y * dst_stride);

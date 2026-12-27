@@ -5,8 +5,8 @@ param(
     [string]$BaselineArchive = '',
     [string]$CandidateRuntime = 'R:\MPV PLAYER AC-4',
     [string]$ResultRoot = '',
-    [ValidateRange(1, 100000)][int]$Frames = 240,
-    [ValidateRange(1, 20)][int]$Runs = 3,
+    [ValidateRange(1, 100000)][int]$Frames = 480,
+    [ValidateRange(1, 20)][int]$Runs = 5,
     [ValidateRange(1, 64)][int]$PlayerThreads = 4
 )
 
@@ -18,7 +18,9 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'test_process.ps1')
 
 if (-not $InputPath) {
-    $InputPath = Join-Path $root 'samples\jpeg2000\test_12bit_1min_144mbps.mkv'
+    # Default T58 fixture: M:\Торенты\.SP\[SOFCJ-Raws] Tenshi no Tamago [DCP 1998x1080 JPEG2000 PCM].mkv
+    $torrentsDir = -join @([char]0x0422,[char]0x043E,[char]0x0440,[char]0x0435,[char]0x043D,[char]0x0442,[char]0x044B)
+    $InputPath = "M:\$torrentsDir\.SP\[SOFCJ-Raws] Tenshi no Tamago [DCP 1998x1080 JPEG2000 PCM].mkv"
 }
 if (-not $BaselineArchive) {
     $BaselineArchive = "R:\release_assets\MPV-AC4-nvJPEG2000-Windows-$BaselineVersion-x64.zip"
