@@ -94,7 +94,8 @@ try {
     $patch = (($diff + $header | ForEach-Object { ($_ -replace "`r$", '') -replace '[ \t]+$', '' }) -join "`n") + "`n"
     [IO.File]::WriteAllText((Join-Path $fixture 'patches\ffmpeg-9.0.2-nvjpeg2k.patch'), $patch)
     foreach ($name in @('ffmpeg-9.0.2-ac4.patch','ffmpeg-9.0.2-libdav2d.patch',
-        'mpv-0.42.0-libvvdec-priority.patch','mpv-0.42.0-nvjpeg2k-zero-copy.patch',
+        'mpv-0.42.0-libvvdec-priority.patch','mpv-0.42.0-dav1d-priority.patch',
+        'mpv-0.42.0-nvjpeg2k-zero-copy.patch',
         'mpv-0.42.0-nvapi-power-profile.patch','mpv-0.42.0-av2.patch',
         'mpv-0.42.0-cuda-d3d11-interop.patch')) {
         [IO.File]::WriteAllText((Join-Path $fixture "patches\$name"), "fixture`n")

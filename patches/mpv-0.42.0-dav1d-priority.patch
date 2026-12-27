@@ -1,0 +1,18 @@
+diff --git a/common/codecs.c b/common/codecs.c
+index 844b861..206e41e 100644
+--- a/common/codecs.c
++++ b/common/codecs.c
+@@ -85,6 +85,13 @@ struct mp_decoder_list *mp_select_decoders(struct mp_log *log,
+                     add_new(list, &all->entries[n], codec);
+             }
+         }
++        // Prefer libdav1d for AV1 software decoding when not explicitly specified
++        if (codec && strcmp(codec, "av1") == 0) {
++            for (int n = 0; n < all->num_entries; n++) {
++                if (strcmp(all->entries[n].decoder, "libdav1d") == 0)
++                    add_new(list, &all->entries[n], codec);
++            }
++        }
+         // Add the remaining codecs which haven't been added yet
+         for (int n = 0; n < all->num_entries; n++)
+             add_new(list, &all->entries[n], codec);

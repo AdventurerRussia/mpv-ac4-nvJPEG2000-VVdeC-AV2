@@ -6,7 +6,7 @@ This project is an advanced Windows x64 multimedia playback stack based on **mpv
 2. **`ac4`**: Dolby AC-4 audio decoder with Dolby Atmos / immersive audio bitstream parsing.
 3. **`libvvdec`**: Fraunhofer HHI VVdeC software decoder for next-gen H.266 / VVC video, patched into mpv with automatic fallback priority over native VVC.
 4. **`libdav2d`**: VideoLAN `dav2d` software decoder for next-gen AV2 video (statically linked into `avcodec-63.dll` from `R:\src\dav2d`), with `av2_parser` and IVF (`AV02`) / Matroska (`V_AV2`) / MP4 (`av02`) container support.
-5. **`libdav1d`**: VideoLAN `dav1d` 1.6.0 software decoder for AV1, statically linked into FFmpeg. The mpv decoder-priority patch selects it when the native hardware-only `av1` decoder is unavailable or hardware decoding is disabled.
+5. **`libdav1d`**: VideoLAN `dav1d` 1.6.0 software decoder for AV1, statically linked into FFmpeg. The separate mpv patch `patches/mpv-0.42.0-dav1d-priority.patch` selects it when the native hardware-only `av1` decoder is unavailable or hardware decoding is disabled.
 
 ---
 
@@ -239,7 +239,7 @@ When working on decoder tasks and audit items:
   - `tests/test_t70_audit_defects.c` — default GPU-free regression test for the 2026-12-25 JPEG 2000 audit findings (`A1`, `A2a`, `A2b`, `A4`, `A7`, `A8`, `A11`, `A12`) plus `nvjpeg2k_copy_plane_nt` byte-parity checks across odd widths and unaligned offsets.
   - `tests/test_t71_cuda_d3d11_defects.c` and `tests/test_t71_cuda_d3d11_defects.ps1` — default CPU-only injected-fault regression suite validating production `prepare_xyz12_to_rgba64`, `mapper_map`, and `cuda_d3d11_init` checks (`C1a/C1b` missing `cuLaunchKernel` and dimension/overflow validation, `C2a–C2c` XYZ12 source stride checks, `C3a–C3d` required graphics interop symbols).
   - `tests/test_t72_cuda_d3d11_xyz12.ps1` — repeated fixed CUDA/software screenshot parity plus an unfixed red run; records `repr.bits`, shader multiplier lines, bright-sample counts, software/software noise, CUDA/CUDA noise, and the pixel threshold.
-  - `tests/test_t73_av2_patch_separation.ps1` and `tests/test_t74_patch_separation.ps1` — verify that AV2 demux/timing changes stay in their own patch and that all nine published patches have isolated scopes and matching mirror copies.
+  - `tests/test_t73_av2_patch_separation.ps1` and `tests/test_t74_patch_separation.ps1` — verify that AV2 demux/timing changes stay in their own patch and that all ten published patches have isolated scopes and matching mirror copies.
   - `tests/test_t88_hwdec_profile.ps1` — verifies the D3D11VA-first release profile, the CUDA-only JPEG 2000 selection contract, the mpv AV1 `libdav1d` priority, and the Lua autotuner's JPEG 2000 override/restore behavior.
   - `tests/test_t89_hwdec_profile_runtime.ps1` — stages the portable player with executable-directory scripts enabled and verifies that the Lua guard selects `nvdec` before a real JPEG 2000 decoder initialization.
   - `tests/test_t90_dav1d_av1_benchmark.ps1` — targeted AV1 decoder performance test. In this FFmpeg build, native `av1` is hardware-only; T90 compares it with `-hwaccel auto` against software `libdav1d` with hardware acceleration disabled, records the selected native backend, verifies the exact decoded frame count, tries 1/2/4/8/automatic thread counts, repeats each mode, and writes JSON/Markdown plus raw logs under `tests/results/dav1d_av1_benchmark/`. Run it with `agent/run_all_tests.ps1 -Only T90`; it is intentionally excluded from the default suite because it is hardware and workload dependent.

@@ -15,7 +15,7 @@
 - **Аудио Dolby AC-4** — нативное декодирование в пользовательской сборке FFmpeg, включая стерео и многоканальные варианты воспроизведения.
 - **Видео JPEG 2000 на NVIDIA GPU** — опциональный декодер CUDA на основе NVIDIA `nvJPEG2000`, с автоматическим переходом на программное декодирование и выводом из GPU-памяти для поддерживаемых RGB, YUV, grayscale, alpha и Digital Cinema XYZ форматов.
 - **Видео H.266 / VVC** — программное декодирование через Fraunhofer HHI VVdeC (`libvvdec`). При отсутствии подходящего аппаратного декодера патч приоритета mpv выбирает VVdeC раньше встроенного декодера FFmpeg `vvc`; `vvc` остаётся доступным и может быть выбран через `--vd=vvc`.
-- **Видео AV1 (`dav1d`)** — программное декодирование через VideoLAN `dav1d` 1.6.0 (`libdav1d`), статически подключённый к FFmpeg. Патч приоритета mpv ставит `libdav1d` первым при обычном выборе AV1. В этой сборке FFmpeg встроенный декодер `av1` работает только с аппаратным ускорением и доступен при поддержке GPU и драйвера.
+- **Видео AV1 (`dav1d`)** — программное декодирование через VideoLAN `dav1d` 1.6.0 (`libdav1d`), статически подключённый к FFmpeg. Отдельный патч `mpv-0.42.0-dav1d-priority.patch` ставит `libdav1d` первым при обычном выборе AV1. В этой сборке FFmpeg встроенный декодер `av1` работает только с аппаратным ускорением и доступен при поддержке GPU и драйвера.
 - **Видео AV2 (`dav2d`)** — программное декодирование через VideoLAN `dav2d` (`libdav2d`), статически подключённый к FFmpeg вместе с парсером AV2 и регистрацией контейнеров IVF, Matroska и MP4.
 
 Точные версии компонентов и исходные коммиты записаны в release notes.
@@ -181,7 +181,7 @@ MPV-AC4-nvJPEG2000-Windows-x64/
 
 ### VVdeC
 
-`libvvdec.c` интегрирован через `patches/ffmpeg-9.0.2-libvvdec.patch`. Патч приоритета mpv `patches/mpv-0.42.0-libvvdec-priority.patch` ставит `libvvdec` первым для VVC и `libdav1d` первым для AV1, если декодер не выбран явно. Точная версия VVdeC записана в [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). Доступность VVdeC и его поведение по потокам зависят от библиотек и флагов сборки.
+`libvvdec.c` интегрирован через `patches/ffmpeg-9.0.2-libvvdec.patch`. Отдельные патчи приоритета mpv `patches/mpv-0.42.0-libvvdec-priority.patch` и `patches/mpv-0.42.0-dav1d-priority.patch` ставят соответственно `libvvdec` первым для VVC и `libdav1d` первым для AV1, если декодер не выбран явно. Точная версия VVdeC записана в [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). Доступность VVdeC и его поведение по потокам зависят от библиотек и флагов сборки.
 
 ### AV2 / dav2d
 
@@ -265,6 +265,7 @@ git clone https://github.com/mpv-player/mpv.git mpv
 cd mpv
 git checkout b7b815eabe3beb235afb02a209cd080a5053eca3
 git apply ../patches/mpv-0.42.0-libvvdec-priority.patch
+git apply ../patches/mpv-0.42.0-dav1d-priority.patch
 git apply ../patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch
 git apply ../patches/mpv-0.42.0-nvapi-power-profile.patch
 git apply ../patches/mpv-0.42.0-av2.patch
@@ -272,7 +273,7 @@ git apply ../patches/mpv-0.42.0-cuda-d3d11-interop.patch
 cd ..
 ```
 
-Все пять патчей mpv являются обычными unified diff и применяются к указанной базовой версии в показанном порядке. Изменения AV2 demux/timing отделены от патча CUDA-D3D11 interop. При изменении базовой версии проверьте всю цепочку патчей.
+Все шесть патчей mpv являются обычными unified diff и применяются к указанной базовой версии в показанном порядке. Патчи приоритета VVdeC и Dav1d разделены и оба меняют `common/codecs.c`, поэтому патч Dav1d нужно применять после патча VVdeC. Изменения AV2 demux/timing отделены от патча CUDA-D3D11 interop. При изменении базовой версии проверьте всю цепочку патчей.
 
 Патчу CUDA–D3D11 нужны возможности D3D11 и CUDA hwdec в mpv, а также headers `ffnvcodec`, включённые параметрами сборки. Release-конфигурация portable-пакета задаёт в `mpv/mpv.conf` `vd=jpeg2000_nvjpeg`, `hwdec=d3d11va,nvdec`, `hwdec-codecs=all`, `vo=gpu-next`, `gpu-api=d3d11`, `gpu-context=d3d11` и `nvapi-power=auto`.
 

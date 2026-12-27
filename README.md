@@ -15,7 +15,7 @@ A custom **Windows x64 build of [mpv](https://github.com/mpv-player/mpv)** that 
 - **Dolby AC-4 audio** — native decoding integrated into a custom FFmpeg build, including stereo and multichannel presentations.
 - **JPEG 2000 video on NVIDIA GPUs** — an optional CUDA-based decoder powered by NVIDIA `nvJPEG2000`, with automatic software fallback and GPU-resident output for supported RGB, YUV, grayscale, alpha and Digital Cinema XYZ layouts.
 - **H.266 / VVC video** — software decoding through Fraunhofer HHI VVdeC (`libvvdec`). An mpv priority patch makes VVdeC preferred over the FFmpeg native `vvc` decoder when no suitable hardware decoder is available; `vvc` remains available and can be forced with `--vd=vvc`.
-- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. The mpv decoder priority patch puts `libdav1d` first for normal AV1 selection. In this FFmpeg build, the native `av1` decoder is hardware-only and is selected when a compatible hardware backend is available.
+- **AV1 video (`dav1d`)** — software decoding through VideoLAN `dav1d` 1.6.0 (`libdav1d`), statically linked into FFmpeg. The separate `mpv-0.42.0-dav1d-priority.patch` puts `libdav1d` first for normal AV1 selection. In this FFmpeg build, the native `av1` decoder is hardware-only and is selected when a compatible hardware backend is available.
 - **AV2 video (`dav2d`)** — software decoding through VideoLAN `dav2d` (`libdav2d`), statically linked into FFmpeg with an AV2 parser and IVF, Matroska and MP4 container registration.
 
 Exact component versions and source commits are recorded in the release notes.
@@ -191,7 +191,7 @@ player's power-profile management.
 
 ### VVdeC
 
-`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The mpv priority patch `patches/mpv-0.42.0-libvvdec-priority.patch` prefers both `libvvdec` for VVC and `libdav1d` for AV1 when no decoder was explicitly selected. The exact VVdeC source revision used for the maintained build is recorded in [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). VVdeC's availability and thread behavior depend on the libraries and build flags used.
+`libvvdec.c` is integrated through `patches/ffmpeg-9.0.2-libvvdec.patch`. The separate mpv priority patches `patches/mpv-0.42.0-libvvdec-priority.patch` and `patches/mpv-0.42.0-dav1d-priority.patch` prefer `libvvdec` for VVC and `libdav1d` for AV1 respectively when no decoder was explicitly selected. The exact VVdeC source revision used for the maintained build is recorded in [`third_party/vvdec.lock.json`](third_party/vvdec.lock.json). VVdeC's availability and thread behavior depend on the libraries and build flags used.
 
 ### AV2 / dav2d
 
@@ -275,6 +275,7 @@ git clone https://github.com/mpv-player/mpv.git mpv
 cd mpv
 git checkout b7b815eabe3beb235afb02a209cd080a5053eca3
 git apply ../patches/mpv-0.42.0-libvvdec-priority.patch
+git apply ../patches/mpv-0.42.0-dav1d-priority.patch
 git apply ../patches/mpv-0.42.0-nvjpeg2k-zero-copy.patch
 git apply ../patches/mpv-0.42.0-nvapi-power-profile.patch
 git apply ../patches/mpv-0.42.0-av2.patch
@@ -282,7 +283,7 @@ git apply ../patches/mpv-0.42.0-cuda-d3d11-interop.patch
 cd ..
 ```
 
-All five mpv patches are ordinary unified diffs and apply in the order shown to the checked-out base above. The AV2 demux/timing changes are kept separate from the CUDA-D3D11 interop patch. Verify the patch chain when changing the base revision.
+All six mpv patches are ordinary unified diffs and apply in the order shown to the checked-out base above. The VVdeC and Dav1d priority patches are separate and both edit `common/codecs.c`, so apply the Dav1d patch after the VVdeC patch. The AV2 demux/timing changes are kept separate from the CUDA-D3D11 interop patch. Verify the patch chain when changing the base revision.
 The CUDA–D3D11 patch requires mpv's D3D11 and CUDA hwdec features (and
 `ffnvcodec` headers) to be enabled by the build configuration. The portable
 release configures `mpv/mpv.conf` with `vd=jpeg2000_nvjpeg`,

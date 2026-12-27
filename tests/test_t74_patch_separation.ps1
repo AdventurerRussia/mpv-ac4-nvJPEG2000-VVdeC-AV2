@@ -43,6 +43,7 @@ $expected = [ordered]@{
         'libavformat/matroska.c', 'libavformat/movenc.c', 'libavformat/riff.c'
     )
     'mpv-0.42.0-libvvdec-priority.patch' = @('common/codecs.c')
+    'mpv-0.42.0-dav1d-priority.patch' = @('common/codecs.c')
     'mpv-0.42.0-nvjpeg2k-zero-copy.patch' = @('video/decode/vd_lavc.c')
     'mpv-0.42.0-nvapi-power-profile.patch' = @(
         'meson.build', 'options/options.c', 'options/options.h',
@@ -65,7 +66,8 @@ $forbidden = @{
     'ffmpeg-9.0.2-nvjpeg2k.patch' = '(?i)\bAV2\b|dav2d|libvvdec'
     'ffmpeg-9.0.2-libvvdec.patch' = '(?i)\bAV2\b|dav2d|nvjpeg|AC-4|nvapi'
     'ffmpeg-9.0.2-libdav2d.patch' = '(?i)JPEG2000_NVJPEG|ff_jpeg2000_nvjpeg|nvjpeg2k'
-    'mpv-0.42.0-libvvdec-priority.patch' = '(?i)\bAV2\b|dav2d|nvjpeg|nvapi|d3d11'
+    'mpv-0.42.0-libvvdec-priority.patch' = '(?i)\bAV2\b|dav1d|nvjpeg|nvapi|d3d11'
+    'mpv-0.42.0-dav1d-priority.patch' = '(?i)\bAV2\b|dav2d|libvvdec|\bVVC\b|nvjpeg|nvapi|d3d11'
     'mpv-0.42.0-nvjpeg2k-zero-copy.patch' = '(?i)\bAV2\b|dav2d|nvapi|d3d11|libvvdec'
     'mpv-0.42.0-nvapi-power-profile.patch' = '(?i)\bAV2\b|dav2d|libvvdec|cuda-d3d11'
     'mpv-0.42.0-av2.patch' = '(?i)cuda|d3d11|nvjpeg|nvapi|libvvdec'

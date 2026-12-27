@@ -7,6 +7,7 @@ $tempRoot = Join-Path $root 'tmp'
 $worktree = Join-Path $tempRoot ("mpv-patch-chain-" + [guid]::NewGuid().ToString('N'))
 $patches = @(
     (Join-Path $patchRoot 'mpv-0.42.0-libvvdec-priority.patch'),
+    (Join-Path $patchRoot 'mpv-0.42.0-dav1d-priority.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-nvjpeg2k-zero-copy.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-nvapi-power-profile.patch'),
     (Join-Path $patchRoot 'mpv-0.42.0-av2.patch'),
@@ -80,7 +81,7 @@ if ((Compare-Object @('diff --git a/demux/demux_mkv.c b/demux/demux_mkv.c',
 }
 
 New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
-# Pin the clean upstream base used by the current five patch files.  Keeping
+# Pin the clean upstream base used by the current six patch files. Keeping
 # this explicit makes the patch-chain test independent of a moving remote.
 $base = (& git -c "safe.directory=$mpvRepo" -C $mpvRepo rev-parse 'b7b815eabe3beb235afb02a209cd080a5053eca3' 2>&1).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $base) {
