@@ -116,6 +116,7 @@ $integrationMap = @{
     'T72' = 'test_t72_cuda_d3d11_xyz12'
     'T73' = 'test_t73_av2_patch_separation'
     'T74' = 'test_t74_patch_separation'
+    'T77' = 'test_t77_threaded_sysmem_sync'
 }
 $integrationIdsByName = @{}
 foreach ($entry in $integrationMap.GetEnumerator()) {
@@ -270,7 +271,8 @@ $integrationTests = @(
     'test_t27_mpvs_patch_chain', 'test_t29_nonwindows_options',
     'test_t31_cuda_d3d11_audit', 'test_t33_cuda_d3d11_pixel_parity',
     'test_t30_codec_matrix', 'test_t71_cuda_d3d11_defects', 'test_t72_cuda_d3d11_xyz12',
-    'test_t73_av2_patch_separation', 'test_t74_patch_separation'
+    'test_t73_av2_patch_separation', 'test_t74_patch_separation',
+    'test_t77_threaded_sysmem_sync'
 )
 $bgRuns = @()
 if ($targeted) {

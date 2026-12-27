@@ -3791,7 +3791,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
         }
         set_color_metadata(avctx, frame, output_desc, col, jp2_cs, ncomp);
     }
-    int sysmem_single_sync = !use_hw;
+    /* Keep frame-threaded system-memory output on the two-phase path. A large
+     * XYZ12 DtoH transfer submitted before decode completion can otherwise
+     * collapse WDDM Copy Engine throughput across workers. */
+    int sysmem_single_sync = !use_hw &&
+                             !(avctx->active_thread_type & FF_THREAD_FRAME);
     if (!sysmem_single_sync) {
         if (ctx->cuda_stream && ctx->sync_event && ctx->fn.EventRecord &&
             ctx->fn.EventSynchronize) {
@@ -3858,9 +3862,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 ret = AVERROR_EXTERNAL;
                 goto done;
             }
-            decode_pending = 0;
-            av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
-            decode_interval_open = 0;
+            if (sysmem_single_sync) {
+                decode_pending = 0;
+                av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+                decode_interval_open = 0;
+            }
             ctx->dtoh_calls++;
             ctx->dtoh_bytes += total;
             if (sysmem_zc_xyz12) {
@@ -3904,9 +3910,11 @@ static int nvjpeg2k_decode_packet(AVCodecContext *avctx, AVFrame *frame,
                 ret = AVERROR_EXTERNAL;
                 goto done;
             }
-            decode_pending = 0;
-            av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
-            decode_interval_open = 0;
+            if (sysmem_single_sync) {
+                decode_pending = 0;
+                av_log(avctx, AV_LOG_DEBUG, "nvjpeg2k: frame decode leave\n");
+                decode_interval_open = 0;
+            }
             ret = pack_frame(avctx, ctx, frame, pix_fmt, plane_map, ncomp,
                              comp_info, bpp, col, jp2_cs);
         }
