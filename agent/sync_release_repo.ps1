@@ -238,7 +238,7 @@ $agentSourceNames = @(
     'iterate_nvjpeg.ps1', 'j2k_compare.ps1', 'j2k_tools.py', 'make_release_zip.ps1',
     'make_test_streams.ps1', 'msys.ps1', 'parser_fuzz.py', 'prepare_codec_matrix.ps1',
     'prepare_release.ps1', 'project_preflight.ps1', 'run_all_tests.ps1', 'sanitize.ps1',
-    'sync_release_repo.ps1', 'test_samples_nvjpeg.ps1', 'test_t59_abi_vs_sdk.py',
+    'sync_release_notes.ps1', 'sync_release_repo.ps1', 'test_samples_nvjpeg.ps1', 'test_t59_abi_vs_sdk.py',
     'update_nvjpeg_patch.ps1', 'verify_runtime_dlls.ps1'
 )
 $testSourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests') -File |

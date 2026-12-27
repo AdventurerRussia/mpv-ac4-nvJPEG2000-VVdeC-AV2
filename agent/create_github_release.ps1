@@ -201,6 +201,13 @@ if (-not $DryRun -and -not $SkipReleaseNotesSync) {
         if ($LASTEXITCODE -ne 0) {
             throw 'GitHub publication blocked: release note synchronization failed.'
         }
+        $postSyncTree = @(& git '-c' ("safe.directory={0}" -f $releaseGitRoot) '-C' $releaseGitRoot 'status' '--porcelain' 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to verify the release mirror after release note synchronization.'
+        }
+        if (@($postSyncTree | Where-Object { $_ -and $_.ToString().Trim() }).Count -gt 0) {
+            throw 'GitHub publication blocked: release note synchronization changed the mirror. Commit and push the synchronized notes first.'
+        }
         $bodyText = [System.IO.File]::ReadAllText($NotesPath, [System.Text.Encoding]::UTF8)
         $payloadObject.body = $bodyText
         $payload = $payloadObject | ConvertTo-Json -Depth 4
