@@ -12,7 +12,7 @@ The synthetic AV1 inputs use `testsrc2` with temporal noise and were encoded wit
 
 The test system had an AMD Ryzen 5 9600X (6 cores / 12 threads), NVIDIA GeForce RTX 4070 SUPER, Windows 11 Pro build 26300 and NVIDIA driver 621.47. The native FFmpeg `av1` decoder used DXVA2; Dav1d ran with FFmpeg hardware acceleration disabled. Each decoder path ran three times at 1, 2, 4, 8 and automatic thread counts. “Max” is the fastest of the 15 runs; the value in parentheses is the median from the thread mode with the highest median. FPS is decoded frames divided by FFmpeg `-benchmark` real time.
 
-| Resolution | Target / actual bitrate (Mbps) | Native `av1` max (median) FPS | `libdav1d` max (median) FPS | Native / Dav1d peak |
+| Resolution | Target / actual bitrate (Mbps) | Native `av1` DXVA2 GPU max (median) FPS | `libdav1d` software max (median) FPS | DXVA2 / Dav1d peak |
 |---|---:|---:|---:|---:|
 | 360p | 5 / 5.1 | 1,589.4 (1,558.4) | 851.1 (851.1) | 1.87x |
 | 480p | 8 / 8.3 | 1,081.1 (1,066.7) | 524.0 (521.7) | 2.06x |
