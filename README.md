@@ -1,6 +1,6 @@
 **English** · [Русский](README.ru.md)
 
-# MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC, Dav1d & AV2 (Windows x64)
+# MPV-Andromeda — AC-4, NVIDIA nvJPEG2000, VVdeC, Dav2d & AV2 (Windows x64)
 
 [![Download](https://img.shields.io/badge/download-latest%20release-blue?style=flat-square)](https://github.com/AdventurerRussia/mpv-ac4-nvJPEG2000-VVdeC-AV2/releases/latest)
 [![Dolby AC-4](https://img.shields.io/badge/audio-Dolby%20AC--4-success?style=flat-square)](https://www.etsi.org/deliver/etsi_ts/103100_103199/10319001/01.03.01_60/ts_10319001v010301p.pdf)
